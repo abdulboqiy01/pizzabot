@@ -11,4 +11,9 @@ export const config = {
     .split(',')
     .map((id) => id.trim())
     .filter(Boolean),
+  ORDERS_CHANNEL_ID: String(process.env.ORDERS_CHANNEL_ID || '').trim(),
+  WEBAPP_URL: String(process.env.WEBAPP_URL || '')
+    .trim()
+    .replace(/\/+$/, ''),
+  ADMIN_SECRET: String(process.env.ADMIN_SECRET || '').trim(),
 };

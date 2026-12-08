@@ -1,6 +1,8 @@
 import { Module } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { TelegramService } from './telegram.service';
+import { WebAppController } from '../webapp/webapp.controller';
+import { AdminApiController } from '../webapp/admin-api.controller';
 import { ProductEntity } from '../../core/entity/product.entity';
 import { OrderEntity } from '../../core/entity/order.entity';
 import { OrderItemEntity } from '../../core/entity/order-item.entity';
@@ -24,6 +26,7 @@ import { AiService } from '../../modules/ai/ai.service';
       ConversationSessionEntity,
     ]),
   ],
+  controllers: [WebAppController, AdminApiController],
   providers: [
     TelegramService,
     MenuService,

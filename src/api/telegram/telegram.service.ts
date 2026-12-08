@@ -33,6 +33,13 @@ function escapeMarkdown(text: string): string {
   return text.replace(/([\\_*\[\]`])/g, '\\$1');
 }
 
+function escapeHtml(text: string): string {
+  return text
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;');
+}
+
 @Injectable()
 export class TelegramService implements OnModuleInit, OnModuleDestroy {
   private readonly logger = new Logger(TelegramService.name);
@@ -61,6 +68,22 @@ export class TelegramService implements OnModuleInit, OnModuleDestroy {
       .catch((e: Error) =>
         this.logger.error(`Telegram connection failed: ${e.message}`),
       );
+
+    if (config.WEBAPP_URL.startsWith('https://')) {
+      try {
+        await this.bot.telegram.setChatMenuButton({
+          menuButton: {
+            type: 'web_app',
+            text: '🍕 Меню',
+            web_app: { url: `${config.WEBAPP_URL}/webapp/` },
+          },
+        });
+      } catch (e) {
+        this.logger.warn(
+          `Failed to set chat menu button: ${(e as Error).message}`,
+        );
+      }
+    }
   }
 
   onModuleDestroy() {
@@ -87,11 +110,23 @@ export class TelegramService implements OnModuleInit, OnModuleDestroy {
 
   private getMainKeyboard(lang: Language) {
     const k = KEYBOARD_LABELS[lang];
-    return Markup.keyboard([
+    const webAppLabel =
+      lang === 'ru'
+        ? '🌐 Открыть сайт (Web App)'
+        : lang === 'uz'
+          ? '🌐 Saytni ochish (Web App)'
+          : '🌐 Open Web App';
+    const rows: any[][] = [
       [k.menu, k.cart],
       [k.orders, k.favorites],
       [k.delivery, k.help],
-    ]).resize();
+    ];
+    if (config.WEBAPP_URL.startsWith('https://')) {
+      rows.unshift([
+        Markup.button.webApp(webAppLabel, `${config.WEBAPP_URL}/webapp/`),
+      ]);
+    }
+    return Markup.keyboard(rows).resize();
   }
 
   private getAddressRequestKeyboard(lang: Language) {
@@ -175,6 +210,26 @@ export class TelegramService implements OnModuleInit, OnModuleDestroy {
         return;
       }
       await this.showAdminHome(ctx);
+    });
+
+    this.bot.command('webapp', async (ctx) => {
+      if (config.WEBAPP_URL.startsWith('https://')) {
+        await ctx.reply(
+          '🌐 Нажмите кнопку ниже, чтобы открыть сайт прямо в Telegram:',
+          Markup.inlineKeyboard([
+            [
+              Markup.button.webApp(
+                '🍕 Открыть Web App',
+                `${config.WEBAPP_URL}/webapp/`,
+              ),
+            ],
+          ]),
+        );
+      } else {
+        await ctx.reply(
+          '⚠️ WEBAPP_URL не настроен (нужен HTTPS-адрес, например через ngrok или хостинг). Укажите WEBAPP_URL=https://... в .env файле.',
+        );
+      }
     });
 
     // --- Callback Queries ---
@@ -1137,6 +1192,8 @@ export class TelegramService implements OnModuleInit, OnModuleDestroy {
     await ctx.reply(t.orderConfirmed(order.order_number), {
       parse_mode: 'Markdown',
     });
+
+    await this.notifyNewOrder(order);
   }
 
   private async showOrders(
@@ -1541,11 +1598,20 @@ export class TelegramService implements OnModuleInit, OnModuleDestroy {
 
   private async showAdminHome(ctx: Context, edit = false) {
     const text = '🛠 *Restaurant Admin Panel*\nSelect an action:';
-    const kb = Markup.inlineKeyboard([
+    const buttons: any[][] = [
       [Markup.button.callback('📋 Incoming Orders', 'admin:orders')],
       [Markup.button.callback('📊 Daily Statistics', 'admin:stats')],
       [Markup.button.callback('🍕 Manage Menu Availability', 'admin:menu')],
-    ]);
+    ];
+    if (config.WEBAPP_URL.startsWith('https://')) {
+      buttons.push([
+        Markup.button.webApp(
+          '🌐 Open Web Admin Panel',
+          `${config.WEBAPP_URL}/admin/`,
+        ),
+      ]);
+    }
+    const kb = Markup.inlineKeyboard(buttons);
 
     if (edit && ctx.callbackQuery?.message) {
       await ctx.editMessageText(text, { parse_mode: 'Markdown', ...kb });
@@ -1604,19 +1670,7 @@ export class TelegramService implements OnModuleInit, OnModuleDestroy {
       if (!updated) return;
 
       // Notify customer in their preferred language
-      try {
-        const custLang = await this.getUserLang(updated.chat_id, updated.user_id);
-        await this.bot.telegram.sendMessage(
-          updated.chat_id,
-          TEXTS[custLang].statusUpdatedNotify(
-            updated.order_number,
-            statusLabel(updated.status, custLang),
-          ),
-          { parse_mode: 'Markdown' },
-        );
-      } catch (e) {
-        this.logger.warn(`Failed to notify customer: ${(e as Error).message}`);
-      }
+      await this.notifyCustomerStatusUpdated(updated);
 
       await this.showAdminOrderDetail(ctx, updated);
       return;
@@ -1713,5 +1767,133 @@ export class TelegramService implements OnModuleInit, OnModuleDestroy {
       parse_mode: 'Markdown',
       ...Markup.inlineKeyboard(statusRows),
     });
+  }
+
+  // --- Channel & Admin Notifications ---
+
+  private buildOrderNotificationHtml(order: OrderEntity): string {
+    const itemsList = (order.items || [])
+      .map((i) => {
+        const sizeStr = i.size ? ` (${escapeHtml(i.size)})` : '';
+        const customParts: string[] = [];
+        if (i.customizations?.crustName) {
+          customParts.push(escapeHtml(i.customizations.crustName));
+        }
+        if (i.customizations?.extraCheese) {
+          customParts.push('Extra Cheese');
+        }
+        if (i.customizations?.toppings?.length) {
+          customParts.push(
+            i.customizations.toppings
+              .map((tp) => `+${escapeHtml(tp.name)}`)
+              .join(', '),
+          );
+        }
+        const customStr = customParts.length
+          ? ` <i>[${customParts.join(', ')}]</i>`
+          : '';
+        return `• <b>${i.quantity}x</b> ${escapeHtml(i.product_name)}${sizeStr}${customStr} — $${(Number(i.unit_price) * i.quantity).toFixed(2)}`;
+      })
+      .join('\n');
+
+    const method =
+      order.delivery_type === 'delivery'
+        ? `🚚 Delivery${order.delivery_address ? `: ${escapeHtml(order.delivery_address)}` : ''}`
+        : '🏪 Pickup';
+
+    return (
+      `🆕 <b>New Order #${escapeHtml(order.order_number)}</b>\n` +
+      `📊 Status: <b>${escapeHtml(order.status)}</b>\n\n` +
+      `👤 Customer: ${escapeHtml(order.customer_name || order.user_id)}\n` +
+      `📞 Phone: <code>${escapeHtml(order.customer_phone || 'N/A')}</code>\n` +
+      `${method}\n\n` +
+      `<b>Items:</b>\n${itemsList}\n\n` +
+      `💰 <b>Total: $${Number(order.total_price).toFixed(2)}</b>`
+    );
+  }
+
+  private buildOrderActionKeyboard(orderId: string) {
+    return Markup.inlineKeyboard([
+      [
+        Markup.button.callback('✅ Confirmed', `admin:status:${orderId}:Confirmed`),
+        Markup.button.callback('👨‍🍳 Preparing', `admin:status:${orderId}:Preparing`),
+        Markup.button.callback('🍕 Ready', `admin:status:${orderId}:Ready`),
+      ],
+      [
+        Markup.button.callback(
+          '🚗 Out for Delivery',
+          `admin:status:${orderId}:Out for Delivery`,
+        ),
+        Markup.button.callback('📦 Delivered', `admin:status:${orderId}:Delivered`),
+        Markup.button.callback('❌ Cancel', `admin:status:${orderId}:Cancelled`),
+      ],
+    ]);
+  }
+
+  async notifyNewOrder(order: OrderEntity): Promise<void> {
+    if (!this.bot) return;
+    const html = this.buildOrderNotificationHtml(order);
+    const kb = this.buildOrderActionKeyboard(order.id);
+
+    if (config.ORDERS_CHANNEL_ID) {
+      try {
+        await this.bot.telegram.sendMessage(config.ORDERS_CHANNEL_ID, html, {
+          parse_mode: 'HTML',
+          ...kb,
+        });
+      } catch (e) {
+        this.logger.warn(
+          `Failed to send order ${order.order_number} to channel ${config.ORDERS_CHANNEL_ID}: ${(e as Error).message}`,
+        );
+      }
+    }
+
+    for (const adminId of config.ADMIN_IDS) {
+      try {
+        await this.bot.telegram.sendMessage(adminId, html, {
+          parse_mode: 'HTML',
+          ...kb,
+        });
+      } catch (e) {
+        this.logger.warn(
+          `Failed to notify admin ${adminId}: ${(e as Error).message}`,
+        );
+      }
+    }
+  }
+
+  async notifyCustomerOrderCreated(
+    order: OrderEntity,
+    lang: Language,
+  ): Promise<void> {
+    if (!this.bot) return;
+    try {
+      await this.bot.telegram.sendMessage(
+        order.chat_id,
+        TEXTS[lang].orderConfirmed(order.order_number),
+        { parse_mode: 'Markdown' },
+      );
+    } catch (e) {
+      this.logger.warn(
+        `Failed to notify customer ${order.chat_id} of new order: ${(e as Error).message}`,
+      );
+    }
+  }
+
+  async notifyCustomerStatusUpdated(order: OrderEntity): Promise<void> {
+    if (!this.bot) return;
+    try {
+      const custLang = await this.getUserLang(order.chat_id, order.user_id);
+      await this.bot.telegram.sendMessage(
+        order.chat_id,
+        TEXTS[custLang].statusUpdatedNotify(
+          order.order_number,
+          statusLabel(order.status, custLang),
+        ),
+        { parse_mode: 'Markdown' },
+      );
+    } catch (e) {
+      this.logger.warn(`Failed to notify customer: ${(e as Error).message}`);
+    }
   }
 }
