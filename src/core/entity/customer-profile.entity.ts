@@ -20,6 +20,9 @@ export class CustomerProfileEntity extends BaseEntity {
   @Column({ type: 'varchar', length: 32, nullable: true })
   phone_number: string | null;
 
+  @Column({ type: 'varchar', length: 256, nullable: true })
+  password_hash: string | null;
+
   @Column({ type: 'uuid', nullable: true })
   favorite_pizza_id: string | null;
 

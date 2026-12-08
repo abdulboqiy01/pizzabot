@@ -71,6 +71,18 @@ export class CustomerService {
     return this.profileRepo.save(profile);
   }
 
+  async findByPhoneNumber(
+    phoneNumber: string,
+  ): Promise<CustomerProfileEntity | null> {
+    return this.profileRepo.findOne({ where: { phone_number: phoneNumber } });
+  }
+
+  async saveProfile(
+    profile: CustomerProfileEntity,
+  ): Promise<CustomerProfileEntity> {
+    return this.profileRepo.save(profile);
+  }
+
   async setDeliveryPreference(
     chatId: string,
     userId: string,

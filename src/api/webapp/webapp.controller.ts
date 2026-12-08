@@ -1,20 +1,31 @@
 import {
   BadRequestException,
   Body,
+  ConflictException,
   Controller,
   Get,
   Headers,
+  HttpException,
+  HttpStatus,
   Post,
   UnauthorizedException,
 } from '@nestjs/common';
+import * as crypto from 'crypto';
 import { config } from '../../config';
 import { DeliveryType, Language, PizzaSize } from '../../common/types';
 import { MenuService } from '../../modules/menu/menu.service';
 import { OrderService } from '../../modules/order/order.service';
 import { CustomerService } from '../../modules/customer/customer.service';
 import { TelegramService } from '../telegram/telegram.service';
-import { verifyTelegramInitData } from './telegram-auth';
+import {
+  hashPassword,
+  signSessionToken,
+  verifyPassword,
+  verifySessionToken,
+  verifyTelegramInitData,
+} from './telegram-auth';
 import { CartItemEntity } from '../../core/entity/cart-item.entity';
+import { CustomerProfileEntity } from '../../core/entity/customer-profile.entity';
 
 interface WebAppOrderItemDto {
   productId: string;
@@ -34,8 +45,25 @@ interface CreateWebAppOrderDto {
   lang?: Language;
 }
 
+interface SignUpDto {
+  fullName: string;
+  phone: string;
+  password: string;
+  lang?: Language;
+}
+
+interface LoginDto {
+  phone: string;
+  password: string;
+}
+
 @Controller('api/webapp')
 export class WebAppController {
+  private readonly loginAttempts = new Map<
+    string,
+    { count: number; resetAt: number }
+  >();
+
   constructor(
     private readonly menuService: MenuService,
     private readonly orderService: OrderService,
@@ -43,14 +71,61 @@ export class WebAppController {
     private readonly telegramService: TelegramService,
   ) {}
 
-  private requireTelegramUser(initData?: string) {
-    const verified = verifyTelegramInitData(initData || '', config.BOT_TOKEN);
-    if (!verified) {
-      throw new UnauthorizedException(
-        'Invalid or missing Telegram WebApp initData. Open this app inside Telegram.',
+  private normalizePhone(raw: string): string {
+    return String(raw || '').replace(/[^\d+]/g, '').slice(0, 20);
+  }
+
+  private safeProfile(p: CustomerProfileEntity) {
+    return {
+      full_name: p.full_name,
+      phone_number: p.phone_number,
+      language: p.language,
+      delivery_type: p.delivery_type,
+      delivery_address: p.delivery_address,
+    };
+  }
+
+  private checkRateLimit(key: string) {
+    const now = Date.now();
+    const rec = this.loginAttempts.get(key);
+    if (rec && now < rec.resetAt && rec.count >= 10) {
+      throw new HttpException(
+        'Too many attempts. Please wait 5 minutes.',
+        HttpStatus.TOO_MANY_REQUESTS,
       );
     }
-    return verified.user;
+    if (!rec || now >= rec.resetAt) {
+      this.loginAttempts.set(key, { count: 1, resetAt: now + 5 * 60 * 1000 });
+    } else {
+      rec.count += 1;
+    }
+  }
+
+  private resolveUser(
+    initData?: string,
+    authorization?: string,
+  ): { userId: string; chatId: string } | null {
+    if (authorization?.startsWith('Bearer ')) {
+      const token = authorization.slice(7).trim();
+      const session = verifySessionToken(token, config.BOT_TOKEN);
+      if (session) {
+        return { userId: session.userId, chatId: session.chatId };
+      }
+    }
+    const verified = verifyTelegramInitData(initData || '', config.BOT_TOKEN);
+    if (verified) {
+      const uid = String(verified.user.id);
+      return { userId: uid, chatId: uid };
+    }
+    return null;
+  }
+
+  private requireUser(initData?: string, authorization?: string) {
+    const user = this.resolveUser(initData, authorization);
+    if (!user) {
+      throw new UnauthorizedException('Please log in or sign up to continue.');
+    }
+    return user;
   }
 
   @Get('menu')
@@ -66,53 +141,178 @@ export class WebAppController {
     };
   }
 
-  @Get('profile')
-  async getProfile(@Headers('x-telegram-init-data') initData?: string) {
-    const verified = verifyTelegramInitData(initData || '', config.BOT_TOKEN);
-    if (!verified) {
-      return {
-        authenticated: false,
-        isAdmin: false,
-        profile: null,
-      };
+  @Post('auth/signup')
+  async signUp(
+    @Headers('x-telegram-init-data') initData: string | undefined,
+    @Body() body: SignUpDto,
+  ) {
+    const fullName = String(body?.fullName || '').trim().slice(0, 100);
+    const phone = this.normalizePhone(body?.phone);
+    const password = String(body?.password || '');
+
+    if (fullName.length < 2) {
+      throw new BadRequestException('Name must be at least 2 characters.');
+    }
+    if (phone.length < 7) {
+      throw new BadRequestException('Please enter a valid phone number.');
+    }
+    if (password.length < 6 || password.length > 128) {
+      throw new BadRequestException(
+        'Password must be between 6 and 128 characters.',
+      );
     }
 
-    const userId = String(verified.user.id);
+    this.checkRateLimit(`signup:${phone}`);
+
+    const existingByPhone = await this.customerService.findByPhoneNumber(phone);
+    if (existingByPhone?.password_hash) {
+      throw new ConflictException(
+        'An account with this phone number already exists. Please log in.',
+      );
+    }
+
+    const tgVerified = verifyTelegramInitData(initData || '', config.BOT_TOKEN);
+    const lang: Language =
+      body.lang === 'uz' || body.lang === 'en' ? body.lang : 'ru';
+
+    let profile: CustomerProfileEntity;
+    if (tgVerified) {
+      const uid = String(tgVerified.user.id);
+      profile = await this.customerService.getOrCreateProfile(uid, uid, lang);
+    } else if (existingByPhone) {
+      profile = existingByPhone;
+    } else {
+      const webId = `web_${crypto.randomUUID()}`;
+      profile = await this.customerService.getOrCreateProfile(
+        webId,
+        webId,
+        lang,
+      );
+    }
+
+    profile.full_name = fullName;
+    profile.phone_number = phone;
+    profile.password_hash = hashPassword(password);
+    profile.language = lang;
+    await this.customerService.saveProfile(profile);
+
+    const token = signSessionToken(
+      { userId: profile.user_id, chatId: profile.chat_id },
+      config.BOT_TOKEN,
+    );
+
+    return { token, profile: this.safeProfile(profile) };
+  }
+
+  @Post('auth/login')
+  async login(@Body() body: LoginDto) {
+    const phone = this.normalizePhone(body?.phone);
+    const password = String(body?.password || '');
+    if (!phone || !password) {
+      throw new BadRequestException('Phone and password are required.');
+    }
+
+    this.checkRateLimit(`login:${phone}`);
+
+    const profile = await this.customerService.findByPhoneNumber(phone);
+    if (
+      !profile?.password_hash ||
+      !verifyPassword(password, profile.password_hash)
+    ) {
+      throw new UnauthorizedException('Invalid phone number or password.');
+    }
+
+    const token = signSessionToken(
+      { userId: profile.user_id, chatId: profile.chat_id },
+      config.BOT_TOKEN,
+    );
+
+    return { token, profile: this.safeProfile(profile) };
+  }
+
+  @Post('auth/telegram')
+  async loginWithTelegram(@Headers('x-telegram-init-data') initData?: string) {
+    const verified = verifyTelegramInitData(initData || '', config.BOT_TOKEN);
+    if (!verified) {
+      throw new UnauthorizedException('Invalid Telegram session.');
+    }
+    const uid = String(verified.user.id);
     const defaultLang: Language =
       verified.user.language_code === 'ru'
         ? 'ru'
         : verified.user.language_code === 'uz'
           ? 'uz'
           : 'en';
+    const profile = await this.customerService.getOrCreateProfile(
+      uid,
+      uid,
+      defaultLang,
+    );
+    if (!profile.full_name) {
+      const name = [verified.user.first_name, verified.user.last_name]
+        .filter(Boolean)
+        .join(' ')
+        .trim();
+      if (name) {
+        profile.full_name = name;
+        await this.customerService.saveProfile(profile);
+      }
+    }
+
+    const token = signSessionToken(
+      { userId: profile.user_id, chatId: profile.chat_id },
+      config.BOT_TOKEN,
+    );
+
+    return { token, profile: this.safeProfile(profile) };
+  }
+
+  @Get('profile')
+  async getProfile(
+    @Headers('x-telegram-init-data') initData?: string,
+    @Headers('authorization') authorization?: string,
+  ) {
+    const resolved = this.resolveUser(initData, authorization);
+    if (!resolved) {
+      return {
+        authenticated: false,
+        hasTelegramInitData: Boolean(
+          verifyTelegramInitData(initData || '', config.BOT_TOKEN),
+        ),
+        profile: null,
+      };
+    }
 
     const profile = await this.customerService.getOrCreateProfile(
-      userId,
-      userId,
-      defaultLang,
+      resolved.chatId,
+      resolved.userId,
     );
 
     return {
       authenticated: true,
-      isAdmin: config.ADMIN_IDS.includes(userId),
-      telegramUser: verified.user,
-      profile,
+      hasTelegramInitData: Boolean(
+        verifyTelegramInitData(initData || '', config.BOT_TOKEN),
+      ),
+      profile: this.safeProfile(profile),
     };
   }
 
   @Get('orders')
-  async getMyOrders(@Headers('x-telegram-init-data') initData?: string) {
-    const user = this.requireTelegramUser(initData);
-    const userId = String(user.id);
-    return this.orderService.getUserOrders(userId, userId, 15);
+  async getMyOrders(
+    @Headers('x-telegram-init-data') initData?: string,
+    @Headers('authorization') authorization?: string,
+  ) {
+    const user = this.requireUser(initData, authorization);
+    return this.orderService.getUserOrders(user.chatId, user.userId, 15);
   }
 
   @Post('orders')
   async createOrder(
     @Headers('x-telegram-init-data') initData: string | undefined,
+    @Headers('authorization') authorization: string | undefined,
     @Body() body: CreateWebAppOrderDto,
   ) {
-    const user = this.requireTelegramUser(initData);
-    const userId = String(user.id);
+    const user = this.requireUser(initData, authorization);
 
     if (!Array.isArray(body?.items) || body.items.length === 0) {
       throw new BadRequestException('Order must contain at least one item.');
@@ -120,47 +320,54 @@ export class WebAppController {
 
     const deliveryType: DeliveryType =
       body.deliveryType === 'pickup' ? 'pickup' : 'delivery';
-    const address = body.deliveryAddress?.trim() || null;
+    const address = body.deliveryAddress?.trim().slice(0, 300) || null;
     if (deliveryType === 'delivery' && !address) {
       throw new BadRequestException('Delivery address is required.');
     }
 
     const profile = await this.customerService.getOrCreateProfile(
-      userId,
-      userId,
+      user.chatId,
+      user.userId,
     );
-    const lang: Language = body.lang || profile.language || 'ru';
+    const lang: Language =
+      body.lang === 'uz' || body.lang === 'en' || body.lang === 'ru'
+        ? body.lang
+        : profile.language || 'ru';
 
     const customerName =
-      body.customerName?.trim() ||
+      body.customerName?.trim().slice(0, 100) ||
       profile.full_name ||
-      [user.first_name, user.last_name].filter(Boolean).join(' ') ||
-      user.username ||
       'Customer';
     const customerPhone =
-      body.customerPhone?.trim() || profile.phone_number || null;
+      this.normalizePhone(body.customerPhone || '') ||
+      profile.phone_number ||
+      null;
 
     if (body.customerName?.trim()) {
-      await this.customerService.setFullName(userId, userId, customerName);
+      await this.customerService.setFullName(
+        user.chatId,
+        user.userId,
+        customerName,
+      );
     }
-    if (body.customerPhone?.trim()) {
+    if (customerPhone) {
       await this.customerService.setPhoneNumber(
-        userId,
-        userId,
-        body.customerPhone.trim(),
+        user.chatId,
+        user.userId,
+        customerPhone,
       );
     }
     await this.customerService.setDeliveryPreference(
-      userId,
-      userId,
+      user.chatId,
+      user.userId,
       deliveryType,
       address ?? undefined,
     );
 
     const cartLikeItems: CartItemEntity[] = [];
-    for (const item of body.items) {
-      const qty = Math.max(1, Math.min(20, Number(item.quantity) || 1));
-      const product = await this.menuService.findById(item.productId);
+    for (const item of body.items.slice(0, 30)) {
+      const qty = Math.max(1, Math.min(20, Math.floor(Number(item.quantity) || 1)));
+      const product = await this.menuService.findById(String(item.productId || ''));
       if (!product || !product.is_available) {
         throw new BadRequestException(
           `Product is unavailable: ${item.productId}`,
@@ -178,7 +385,7 @@ export class WebAppController {
             size,
             item.crustId,
             Boolean(item.extraCheese),
-            Array.isArray(item.toppingIds) ? item.toppingIds : [],
+            Array.isArray(item.toppingIds) ? item.toppingIds.slice(0, 15) : [],
             lang,
           );
         cartLikeItems.push({
@@ -202,8 +409,8 @@ export class WebAppController {
     }
 
     const order = await this.orderService.createOrderFromCart({
-      chatId: userId,
-      userId,
+      chatId: user.chatId,
+      userId: user.userId,
       customerName,
       customerPhone,
       cartItems: cartLikeItems,
@@ -217,14 +424,16 @@ export class WebAppController {
       return p?.category === 'drink';
     });
     await this.customerService.learnPreferencesFromOrder(
-      userId,
-      userId,
+      user.chatId,
+      user.userId,
       order,
       drinkItem?.product_id,
       drinkItem?.product_name,
     );
 
-    await this.telegramService.notifyCustomerOrderCreated(order, lang);
+    if (!user.chatId.startsWith('web_')) {
+      await this.telegramService.notifyCustomerOrderCreated(order, lang);
+    }
     await this.telegramService.notifyNewOrder(order);
 
     return { ok: true, order };

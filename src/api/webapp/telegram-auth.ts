@@ -56,3 +56,75 @@ export function verifyTelegramInitData(
     return null;
   }
 }
+
+export function hashPassword(password: string): string {
+  const salt = crypto.randomBytes(16).toString('hex');
+  const derived = crypto.scryptSync(password, salt, 64).toString('hex');
+  return `${salt}:${derived}`;
+}
+
+export function verifyPassword(password: string, stored: string): boolean {
+  const parts = stored.split(':');
+  if (parts.length !== 2) return false;
+  const [salt, hashHex] = parts;
+  if (!salt || !hashHex) return false;
+  const derived = crypto.scryptSync(password, salt, 64);
+  const expected = Buffer.from(hashHex, 'hex');
+  if (derived.length !== expected.length) return false;
+  return crypto.timingSafeEqual(derived, expected);
+}
+
+export interface SessionPayload {
+  userId: string;
+  chatId: string;
+  exp: number;
+}
+
+export function signSessionToken(
+  payload: { userId: string; chatId: string },
+  secret: string,
+  ttlMs = 7 * 24 * 60 * 60 * 1000,
+): string {
+  const data: SessionPayload = {
+    userId: payload.userId,
+    chatId: payload.chatId,
+    exp: Date.now() + ttlMs,
+  };
+  const body = Buffer.from(JSON.stringify(data)).toString('base64url');
+  const sig = crypto
+    .createHmac('sha256', secret)
+    .update(body)
+    .digest('base64url');
+  return `${body}.${sig}`;
+}
+
+export function verifySessionToken(
+  token: string,
+  secret: string,
+): SessionPayload | null {
+  if (!token || !secret) return null;
+  try {
+    const parts = token.split('.');
+    if (parts.length !== 2) return null;
+    const [body, sig] = parts;
+    const expectedSig = crypto
+      .createHmac('sha256', secret)
+      .update(body)
+      .digest('base64url');
+    if (
+      sig.length !== expectedSig.length ||
+      !crypto.timingSafeEqual(Buffer.from(sig), Buffer.from(expectedSig))
+    ) {
+      return null;
+    }
+    const parsed = JSON.parse(
+      Buffer.from(body, 'base64url').toString('utf8'),
+    ) as SessionPayload;
+    if (!parsed?.userId || !parsed?.exp || Date.now() > parsed.exp) {
+      return null;
+    }
+    return parsed;
+  } catch {
+    return null;
+  }
+}
