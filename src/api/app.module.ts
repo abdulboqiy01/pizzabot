@@ -1,6 +1,7 @@
 import { Module } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { AppController } from './app.controller';
+import { KeepAliveService } from './keep-alive.service';
 import { TelegramModule } from './telegram/telegram.module';
 import { config } from '../config';
 import { ProductEntity } from '../core/entity/product.entity';
@@ -31,5 +32,6 @@ import { ConversationSessionEntity } from '../core/entity/conversation-session.e
     TelegramModule,
   ],
   controllers: [AppController],
+  providers: [KeepAliveService],
 })
 export class AppModule {}
