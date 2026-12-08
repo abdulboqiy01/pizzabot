@@ -110,23 +110,11 @@ export class TelegramService implements OnModuleInit, OnModuleDestroy {
 
   private getMainKeyboard(lang: Language) {
     const k = KEYBOARD_LABELS[lang];
-    const webAppLabel =
-      lang === 'ru'
-        ? '🌐 Открыть сайт (Web App)'
-        : lang === 'uz'
-          ? '🌐 Saytni ochish (Web App)'
-          : '🌐 Open Web App';
-    const rows: any[][] = [
+    return Markup.keyboard([
       [k.menu, k.cart],
       [k.orders, k.favorites],
       [k.delivery, k.help],
-    ];
-    if (config.WEBAPP_URL.startsWith('https://')) {
-      rows.unshift([
-        Markup.button.webApp(webAppLabel, `${config.WEBAPP_URL}/webapp/`),
-      ]);
-    }
-    return Markup.keyboard(rows).resize();
+    ]).resize();
   }
 
   private getAddressRequestKeyboard(lang: Language) {
