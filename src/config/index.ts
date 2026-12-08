@@ -7,4 +7,8 @@ export const config = {
   BOT_TOKEN: String(process.env.BOT_TOKEN || ''),
   DATABASE_URL: String(process.env.DATABASE_URL || ''),
   GEMINI_API_KEY: String(process.env.GEMINI_API_KEY || ''),
+  ADMIN_IDS: String(process.env.ADMIN_IDS || '')
+    .split(',')
+    .map((id) => id.trim())
+    .filter(Boolean),
 };
