@@ -7,6 +7,7 @@ import {
 import { Context, Markup, Telegraf } from 'telegraf';
 import { config } from '../../config';
 import {
+  formatPrice,
   KEYBOARD_LABELS,
   matchKeyboardAction,
   sizeLabel,
@@ -774,8 +775,8 @@ export class TelegramService implements OnModuleInit, OnModuleDestroy {
       const name = this.menuService.getLocalizedName(item, lang);
       const priceText =
         item.category === 'pizza'
-          ? `$${Number(item.price_small).toFixed(0)}–$${Number(item.price_large).toFixed(0)}`
-          : `$${Number(item.base_price).toFixed(2)}`;
+          ? `${formatPrice(Number(item.price_small), lang)}–${formatPrice(Number(item.price_large), lang)}`
+          : formatPrice(Number(item.base_price), lang);
       const cb =
         item.category === 'pizza'
           ? `pizza:select:${item.id}`
@@ -788,9 +789,9 @@ export class TelegramService implements OnModuleInit, OnModuleDestroy {
       const desc = this.menuService.getLocalizedDescription(item, lang);
       const ing = this.menuService.getLocalizedIngredients(item, lang);
       if (item.category === 'pizza') {
-        return `🍕 *${name}* (S: $${item.price_small} | M: $${item.price_medium} | L: $${item.price_large})\n_${desc}_\n${t.ingredientsLabel}: ${ing}`;
+        return `🍕 *${name}* (S: ${formatPrice(Number(item.price_small), lang)} | M: ${formatPrice(Number(item.price_medium), lang)} | L: ${formatPrice(Number(item.price_large), lang)})\n_${desc}_\n${t.ingredientsLabel}: ${ing}`;
       }
-      return `• *${name}* — $${Number(item.base_price).toFixed(2)}\n_${desc}_`;
+      return `• *${name}* — ${formatPrice(Number(item.base_price), lang)}\n_${desc}_`;
     });
 
     const body =
@@ -841,15 +842,15 @@ export class TelegramService implements OnModuleInit, OnModuleDestroy {
         ...Markup.inlineKeyboard([
           [
             Markup.button.callback(
-              `${sizeLabel('small', lang)} — $${product.price_small}`,
+              `${sizeLabel('small', lang)} — ${formatPrice(Number(product.price_small), lang)}`,
               'pizza:size:small',
             ),
             Markup.button.callback(
-              `${sizeLabel('medium', lang)} — $${product.price_medium}`,
+              `${sizeLabel('medium', lang)} — ${formatPrice(Number(product.price_medium), lang)}`,
               'pizza:size:medium',
             ),
             Markup.button.callback(
-              `${sizeLabel('large', lang)} — $${product.price_large}`,
+              `${sizeLabel('large', lang)} — ${formatPrice(Number(product.price_large), lang)}`,
               'pizza:size:large',
             ),
           ],
@@ -876,7 +877,7 @@ export class TelegramService implements OnModuleInit, OnModuleDestroy {
     const crusts = await this.menuService.getByCategory('crust', true);
     const buttons = crusts.map((c) => [
       Markup.button.callback(
-        `${this.menuService.getLocalizedName(c, lang)}${Number(c.base_price) > 0 ? ` (+$${Number(c.base_price).toFixed(2)})` : ''}`,
+        `${this.menuService.getLocalizedName(c, lang)}${Number(c.base_price) > 0 ? ` (+${formatPrice(Number(c.base_price), lang)})` : ''}`,
         `pizza:crust:${c.id}`,
       ),
     ]);
@@ -929,7 +930,7 @@ export class TelegramService implements OnModuleInit, OnModuleDestroy {
       const mark = selected.has(top.id) ? '✅' : '➕';
       rows.push([
         Markup.button.callback(
-          `${mark} ${this.menuService.getLocalizedName(top, lang)} (+$${Number(top.base_price).toFixed(2)})`,
+          `${mark} ${this.menuService.getLocalizedName(top, lang)} (+${formatPrice(Number(top.base_price), lang)})`,
           `pizza:toggle_top:${top.id}`,
         ),
       ]);
@@ -1018,7 +1019,7 @@ export class TelegramService implements OnModuleInit, OnModuleDestroy {
 
   private formatCartItemLine(item: CartItemEntity, lang: Language): string {
     const sizeTxt = item.size ? `${sizeLabel(item.size, lang)} ` : '';
-    const lineTotal = (Number(item.unit_price) * item.quantity).toFixed(2);
+    const lineTotal = formatPrice(Number(item.unit_price) * item.quantity, lang);
     const extras: string[] = [];
     if (item.customizations?.crustName) {
       extras.push(item.customizations.crustName);
@@ -1030,7 +1031,7 @@ export class TelegramService implements OnModuleInit, OnModuleDestroy {
       extras.push(item.customizations.toppings.map((t) => t.name).join(', '));
     }
     const extraStr = extras.length > 0 ? `\n   _${extras.join(' • ')}_` : '';
-    return `• ${item.quantity}x ${sizeTxt}*${item.product_name}* — $${lineTotal}${extraStr}`;
+    return `• ${item.quantity}x ${sizeTxt}*${item.product_name}* — ${lineTotal}${extraStr}`;
   }
 
   private async showCart(
@@ -1054,7 +1055,7 @@ export class TelegramService implements OnModuleInit, OnModuleDestroy {
 
     const total = this.cartService.calculateTotal(items);
     const lines = items.map((i) => this.formatCartItemLine(i, lang));
-    const text = `${t.cartTitle}\n\n${lines.join('\n')}\n\n*${t.total}: $${total.toFixed(2)}*`;
+    const text = `${t.cartTitle}\n\n${lines.join('\n')}\n\n*${t.total}: ${formatPrice(total, lang)}*`;
 
     const itemControls = items.map((i) => [
       Markup.button.callback(`➖ ${i.product_name}`, `cart:dec:${i.id}`),
@@ -1117,7 +1118,7 @@ export class TelegramService implements OnModuleInit, OnModuleDestroy {
       `${t.orderSummaryTitle}\n\n` +
       `${lines.join('\n')}\n\n` +
       `${t.deliveryTypeLabel}: *${methodText}*${addrLine}\n\n` +
-      `*${t.total}: $${total.toFixed(2)}*`;
+      `*${t.total}: ${formatPrice(total, lang)}*`;
 
     await ctx.reply(summary, {
       parse_mode: 'Markdown',
@@ -1201,13 +1202,13 @@ export class TelegramService implements OnModuleInit, OnModuleDestroy {
       const itemsText = ord.items
         .map(
           (i) =>
-            `  • ${i.quantity}x ${i.size ? sizeLabel(i.size, lang) + ' ' : ''}${i.product_name} ($${(Number(i.unit_price) * i.quantity).toFixed(2)})`,
+            `  • ${i.quantity}x ${i.size ? sizeLabel(i.size, lang) + ' ' : ''}${i.product_name} (${formatPrice(Number(i.unit_price) * i.quantity, lang)})`,
         )
         .join('\n');
       const msg =
         `*${ord.order_number}* — ${statusLabel(ord.status, lang)}\n` +
         `${itemsText}\n` +
-        `*${t.total}: $${Number(ord.total_price).toFixed(2)}*`;
+        `*${t.total}: ${formatPrice(Number(ord.total_price), lang)}*`;
 
       if (ord.status === 'Pending') {
         await ctx.reply(msg, {
@@ -1628,7 +1629,7 @@ export class TelegramService implements OnModuleInit, OnModuleDestroy {
 
       const buttons = orders.map((o) => [
         Markup.button.callback(
-          `${o.order_number} | ${o.status} | $${Number(o.total_price).toFixed(2)}`,
+          `${o.order_number} | ${o.status} | ${formatPrice(Number(o.total_price), 'ru')}`,
           `admin:order:${o.id}`,
         ),
       ]);
@@ -1672,7 +1673,7 @@ export class TelegramService implements OnModuleInit, OnModuleDestroy {
       const msg =
         `📊 *Today's Statistics*\n\n` +
         `Total Orders: *${stats.totalOrders}*\n` +
-        `Total Revenue (excl. cancelled): *$${stats.totalRevenue.toFixed(2)}*\n\n` +
+        `Total Revenue (excl. cancelled): *${formatPrice(stats.totalRevenue, 'ru')}*\n\n` +
         (breakdown || 'No orders today.');
 
       await ctx.editMessageText(msg, {
@@ -1722,7 +1723,7 @@ export class TelegramService implements OnModuleInit, OnModuleDestroy {
     const itemsList = order.items
       .map(
         (i) =>
-          `• ${i.quantity}x ${i.size ? i.size + ' ' : ''}${i.product_name} ($${Number(i.unit_price).toFixed(2)})`,
+          `• ${i.quantity}x ${i.size ? i.size + ' ' : ''}${i.product_name} (${formatPrice(Number(i.unit_price), 'ru')})`,
       )
       .join('\n');
 
@@ -1733,7 +1734,7 @@ export class TelegramService implements OnModuleInit, OnModuleDestroy {
       `Status: *${order.status}*\n` +
       `Method: ${order.delivery_type}${order.delivery_address ? ` (${order.delivery_address})` : ''}\n\n` +
       `${itemsList}\n\n` +
-      `*Total: $${Number(order.total_price).toFixed(2)}*`;
+      `*Total: ${formatPrice(Number(order.total_price), 'ru')}*`;
 
     const statusRows = [
       ORDER_STATUSES.slice(0, 3).map((s) =>
@@ -1780,23 +1781,23 @@ export class TelegramService implements OnModuleInit, OnModuleDestroy {
         const customStr = customParts.length
           ? ` <i>[${customParts.join(', ')}]</i>`
           : '';
-        return `• <b>${i.quantity}x</b> ${escapeHtml(i.product_name)}${sizeStr}${customStr} — $${(Number(i.unit_price) * i.quantity).toFixed(2)}`;
+        return `• <b>${i.quantity}x</b> ${escapeHtml(i.product_name)}${sizeStr}${customStr} — ${formatPrice(Number(i.unit_price) * i.quantity, 'ru')}`;
       })
       .join('\n');
 
     const method =
       order.delivery_type === 'delivery'
-        ? `🚚 Delivery${order.delivery_address ? `: ${escapeHtml(order.delivery_address)}` : ''}`
-        : '🏪 Pickup';
+        ? `🚚 Доставка${order.delivery_address ? `: ${escapeHtml(order.delivery_address)}` : ''}`
+        : '🏪 Самовывоз';
 
     return (
-      `🆕 <b>New Order #${escapeHtml(order.order_number)}</b>\n` +
-      `📊 Status: <b>${escapeHtml(order.status)}</b>\n\n` +
-      `👤 Customer: ${escapeHtml(order.customer_name || order.user_id)}\n` +
-      `📞 Phone: <code>${escapeHtml(order.customer_phone || 'N/A')}</code>\n` +
+      `🆕 <b>Новый заказ #${escapeHtml(order.order_number)}</b>\n` +
+      `📊 Статус: <b>${escapeHtml(order.status)}</b>\n\n` +
+      `👤 Клиент: ${escapeHtml(order.customer_name || order.user_id)}\n` +
+      `📞 Телефон: <code>${escapeHtml(order.customer_phone || 'Не указан')}</code>\n` +
       `${method}\n\n` +
-      `<b>Items:</b>\n${itemsList}\n\n` +
-      `💰 <b>Total: $${Number(order.total_price).toFixed(2)}</b>`
+      `<b>Состав заказа:</b>\n${itemsList}\n\n` +
+      `💰 <b>Итого: ${formatPrice(Number(order.total_price), 'ru')}</b>`
     );
   }
 

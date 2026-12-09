@@ -130,7 +130,7 @@
       el.innerHTML = orders.map(o => `
         <div class="card">
           <div class="row">
-            <strong>#${o.order_number} — $${Number(o.total_price).toFixed(2)}</strong>
+            <strong>#${o.order_number} — ${Number(o.total_price).toLocaleString('ru-RU')} сум</strong>
             <span class="badge">${o.status}</span>
           </div>
           <div class="hint">
@@ -155,7 +155,7 @@
       document.getElementById('content').innerHTML = `
         <div class="stats-grid">
           <div class="card"><div class="hint">Заказов сегодня</div><div class="stat-num">${s.totalOrders}</div></div>
-          <div class="card"><div class="hint">Выручка сегодня</div><div class="stat-num">$${Number(s.totalRevenue).toFixed(2)}</div></div>
+          <div class="card"><div class="hint">Выручка сегодня</div><div class="stat-num">${Number(s.totalRevenue).toLocaleString('ru-RU')} сум</div></div>
         </div>
         <div class="card"><strong>По статусам</strong>${breakdown || '<div class="hint">Нет заказов</div>'}</div>
       `;
@@ -167,7 +167,7 @@
         <div class="card row">
           <div>
             <strong>${p.name_ru || p.name_en}</strong>
-            <div class="hint">[${p.category}] $${Number(p.price_medium ?? p.base_price).toFixed(2)}</div>
+            <div class="hint">[${p.category}] ${Number(p.price_medium ?? p.base_price).toLocaleString('ru-RU')} сум</div>
           </div>
           <button class="s-btn ${p.is_available ? 'current' : ''}" onclick="toggleMenu('${p.id}')">
             ${p.is_available ? '✅ В наличии' : '❌ Скрыто'}

@@ -21,11 +21,15 @@ export class MenuService implements OnModuleInit {
   }
 
   private async seedDefaultMenu() {
-    const count = await this.productRepo.count();
-    if (count > 0) return;
+    const existing = await this.productRepo.find();
+    const needsMigration =
+      existing.length > 0 &&
+      existing.some((p) => p.code === 'pepperoni' && Number(p.base_price) < 1000);
+
+    if (existing.length > 0 && !needsMigration) return;
 
     const seeds: Partial<ProductEntity>[] = [
-      // Pizzas
+      // Pizzas (prices in UZS / сум)
       {
         code: 'pepperoni',
         category: 'pizza',
@@ -38,10 +42,10 @@ export class MenuService implements OnModuleInit {
         ingredients_en: 'Tomato sauce, mozzarella, pepperoni',
         ingredients_ru: 'Томатный соус, моцарелла, пепперони',
         ingredients_uz: 'Pomidor sousi, motsarella, pepperoni',
-        base_price: 10,
-        price_small: 8,
-        price_medium: 10,
-        price_large: 12,
+        base_price: 85000,
+        price_small: 65000,
+        price_medium: 85000,
+        price_large: 105000,
         sort_order: 1,
       },
       {
@@ -56,10 +60,10 @@ export class MenuService implements OnModuleInit {
         ingredients_en: 'Tomato sauce, fresh mozzarella, basil, olive oil',
         ingredients_ru: 'Томатный соус, свежая моцарелла, базилик, оливковое масло',
         ingredients_uz: 'Pomidor sousi, motsarella, rayhon, zaytun moyi',
-        base_price: 9,
-        price_small: 7,
-        price_medium: 9,
-        price_large: 11,
+        base_price: 75000,
+        price_small: 55000,
+        price_medium: 75000,
+        price_large: 95000,
         sort_order: 2,
       },
       {
@@ -74,10 +78,10 @@ export class MenuService implements OnModuleInit {
         ingredients_en: 'Cream sauce, mozzarella, cheddar, parmesan, gorgonzola',
         ingredients_ru: 'Сливочный соус, моцарелла, чеддер, пармезан, горгонзола',
         ingredients_uz: 'Qaymoqli sous, motsarella, chedder, parmezan, gorgonzola',
-        base_price: 11,
-        price_small: 9,
-        price_medium: 11,
-        price_large: 13,
+        base_price: 90000,
+        price_small: 70000,
+        price_medium: 90000,
+        price_large: 110000,
         sort_order: 3,
       },
       {
@@ -92,10 +96,10 @@ export class MenuService implements OnModuleInit {
         ingredients_en: 'BBQ sauce, grilled chicken, red onion, mozzarella',
         ingredients_ru: 'Соус BBQ, курица гриль, красный лук, моцарелла',
         ingredients_uz: 'BBQ sousi, tovuq go‘shti, qizil piyoz, motsarella',
-        base_price: 11,
-        price_small: 9,
-        price_medium: 11,
-        price_large: 13.5,
+        base_price: 90000,
+        price_small: 70000,
+        price_medium: 90000,
+        price_large: 115000,
         sort_order: 4,
       },
       {
@@ -110,10 +114,10 @@ export class MenuService implements OnModuleInit {
         ingredients_en: 'Tomato sauce, mozzarella, pepperoni, beef, mushrooms, olives, peppers',
         ingredients_ru: 'Томатный соус, моцарелла, пепперони, говядина, грибы, оливки, перец',
         ingredients_uz: 'Pomidor sousi, motsarella, pepperoni, mol go‘shti, qo‘ziqorin, zaytun',
-        base_price: 12,
-        price_small: 10,
-        price_medium: 12,
-        price_large: 14.5,
+        base_price: 95000,
+        price_small: 75000,
+        price_medium: 95000,
+        price_large: 120000,
         sort_order: 5,
       },
 
@@ -142,7 +146,7 @@ export class MenuService implements OnModuleInit {
         name_en: 'Cheese-Stuffed Crust',
         name_ru: 'Сырный бортик',
         name_uz: 'Pishloqli cheti',
-        base_price: 2.5,
+        base_price: 18000,
         sort_order: 3,
       },
 
@@ -153,7 +157,7 @@ export class MenuService implements OnModuleInit {
         name_en: 'Extra Cheese',
         name_ru: 'Дополнительный сыр',
         name_uz: 'Qo‘shimcha pishloq',
-        base_price: 2,
+        base_price: 15000,
         sort_order: 1,
       },
       {
@@ -162,7 +166,7 @@ export class MenuService implements OnModuleInit {
         name_en: 'Mushrooms',
         name_ru: 'Грибы',
         name_uz: 'Qo‘ziqorin',
-        base_price: 1.5,
+        base_price: 12000,
         sort_order: 2,
       },
       {
@@ -171,7 +175,7 @@ export class MenuService implements OnModuleInit {
         name_en: 'Jalapeños',
         name_ru: 'Халапеньо',
         name_uz: 'Xalapenyo',
-        base_price: 1.25,
+        base_price: 10000,
         sort_order: 3,
       },
       {
@@ -180,7 +184,7 @@ export class MenuService implements OnModuleInit {
         name_en: 'Black Olives',
         name_ru: 'Маслины',
         name_uz: 'Qora zaytun',
-        base_price: 1.25,
+        base_price: 10000,
         sort_order: 4,
       },
       {
@@ -189,7 +193,7 @@ export class MenuService implements OnModuleInit {
         name_en: 'Extra Pepperoni',
         name_ru: 'Доп. пепперони',
         name_uz: 'Qo‘shimcha pepperoni',
-        base_price: 2,
+        base_price: 15000,
         sort_order: 5,
       },
 
@@ -203,7 +207,7 @@ export class MenuService implements OnModuleInit {
         description_en: 'Chilled classic Coca-Cola 1 liter bottle.',
         description_ru: 'Охлаждённая классическая Coca-Cola 1 литр.',
         description_uz: 'Sovutilgan klassik Coca-Cola 1 litr.',
-        base_price: 3,
+        base_price: 16000,
         sort_order: 1,
       },
       {
@@ -215,7 +219,7 @@ export class MenuService implements OnModuleInit {
         description_en: 'Refreshing lemon-lime Sprite 1 liter.',
         description_ru: 'Освежающий Sprite со вкусом лимона и лайма 1л.',
         description_uz: 'Limon-laym ta’mli salqin Sprite 1L.',
-        base_price: 3,
+        base_price: 16000,
         sort_order: 2,
       },
       {
@@ -227,7 +231,7 @@ export class MenuService implements OnModuleInit {
         description_en: 'Pure still mineral water.',
         description_ru: 'Чистая негазированная вода.',
         description_uz: 'Toza gazsiz ichimlik suvi.',
-        base_price: 1.5,
+        base_price: 6000,
         sort_order: 3,
       },
 
@@ -241,7 +245,7 @@ export class MenuService implements OnModuleInit {
         description_en: 'Warm oven-baked bread with garlic butter and herbs.',
         description_ru: 'Тёплый хлеб с чесночным маслом и зеленью.',
         description_uz: 'Sarimsoqli sariyog‘ va ko‘katlar bilan pishirilgan issiq non.',
-        base_price: 4,
+        base_price: 25000,
         sort_order: 1,
       },
       {
@@ -253,7 +257,7 @@ export class MenuService implements OnModuleInit {
         description_en: 'Crispy baked wings served with BBQ dip.',
         description_ru: 'Хрустящие запечённые крылышки с соусом BBQ.',
         description_uz: 'BBQ sousi bilan qarsildoq tovuq qanotchalari.',
-        base_price: 6.5,
+        base_price: 45000,
         sort_order: 2,
       },
       {
@@ -265,10 +269,24 @@ export class MenuService implements OnModuleInit {
         description_en: 'Golden crispy potato fries.',
         description_ru: 'Золотистый хрустящий картофель фри.',
         description_uz: 'Oltinrang qarsildoq kartoshka fri.',
-        base_price: 3.5,
+        base_price: 22000,
         sort_order: 3,
       },
     ];
+
+    if (needsMigration) {
+      for (const s of seeds) {
+        const found = existing.find((e) => e.code === s.code);
+        if (found) {
+          found.base_price = s.base_price ?? 0;
+          found.price_small = s.price_small ?? null;
+          found.price_medium = s.price_medium ?? null;
+          found.price_large = s.price_large ?? null;
+          await this.productRepo.save(found);
+        }
+      }
+      return;
+    }
 
     await this.productRepo.save(seeds.map((s) => this.productRepo.create(s)));
   }

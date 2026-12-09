@@ -119,9 +119,9 @@ export class AiService {
       .filter((p) => p.is_available)
       .map((p) => {
         if (p.category === 'pizza') {
-          return `- [pizza] code="${p.code}" name="${p.name_en}" (${p.name_ru} / ${p.name_uz}) | S:$${p.price_small} M:$${p.price_medium} L:$${p.price_large} | ingredients: ${p.ingredients_en}`;
+          return `- [pizza] code="${p.code}" name="${p.name_en}" (${p.name_ru} / ${p.name_uz}) | S:${p.price_small} UZS, M:${p.price_medium} UZS, L:${p.price_large} UZS | ingredients: ${p.ingredients_en}`;
         }
-        return `- [${p.category}] code="${p.code}" name="${p.name_en}" (${p.name_ru} / ${p.name_uz}) | price:$${p.base_price}`;
+        return `- [${p.category}] code="${p.code}" name="${p.name_en}" (${p.name_ru} / ${p.name_uz}) | price:${p.base_price} UZS`;
       })
       .join('\n');
 
@@ -131,7 +131,7 @@ export class AiService {
         : params.cart
             .map(
               (c) =>
-                `${c.quantity}x ${c.size ? c.size + ' ' : ''}${c.product_name} ($${c.unit_price} each)`,
+                `${c.quantity}x ${c.size ? c.size + ' ' : ''}${c.product_name} (${c.unit_price} UZS each)`,
             )
             .join('; ');
 

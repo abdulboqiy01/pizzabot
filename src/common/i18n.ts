@@ -1,5 +1,13 @@
 import { Language, OrderStatus, PizzaSize } from './types';
 
+export function formatPrice(amount: number, lang: Language = 'ru'): string {
+  const rounded = Math.round(Number(amount) || 0);
+  const formatted = rounded.toString().replace(/\B(?=(\d{3})+(?!\d))/g, ' ');
+  if (lang === 'ru') return `${formatted} сум`;
+  if (lang === 'uz') return `${formatted} so'm`;
+  return `${formatted} UZS`;
+}
+
 export const KEYBOARD_LABELS: Record<
   Language,
   {
@@ -188,7 +196,7 @@ export const TEXTS: Record<
     chooseCrust: '🥖 Choose crust type:',
     chooseToppings: '🧀 Extra cheese & toppings (tap to toggle, then Next):',
     extraCheeseBtn: (active, price) =>
-      `${active ? '✅' : '➕'} Extra Cheese (+$${price.toFixed(2)})`,
+      `${active ? '✅' : '➕'} Extra Cheese (+${formatPrice(price, 'en')})`,
     chooseQty: '🔢 Select quantity:',
     addToCartBtn: '🛒 Add to Cart',
     addedToCart: '✅ Added to your cart!',
@@ -272,7 +280,7 @@ export const TEXTS: Record<
     chooseCrust: '🥖 Выберите тесто:',
     chooseToppings: '🧀 Доп. сыр и начинки (нажмите для выбора, затем Далее):',
     extraCheeseBtn: (active, price) =>
-      `${active ? '✅' : '➕'} Доп. сыр (+$${price.toFixed(2)})`,
+      `${active ? '✅' : '➕'} Доп. сыр (+${formatPrice(price, 'ru')})`,
     chooseQty: '🔢 Выберите количество:',
     addToCartBtn: '🛒 Добавить в корзину',
     addedToCart: '✅ Добавлено в корзину!',
@@ -356,7 +364,7 @@ export const TEXTS: Record<
     chooseCrust: '🥖 Xamir turini tanlang:',
     chooseToppings: '🧀 Qo‘shimcha pishloq va masalliqlar (tanlang, so‘ng Keyingi):',
     extraCheeseBtn: (active, price) =>
-      `${active ? '✅' : '➕'} Qo‘shimcha pishloq (+$${price.toFixed(2)})`,
+      `${active ? '✅' : '➕'} Qo‘shimcha pishloq (+${formatPrice(price, 'uz')})`,
     chooseQty: '🔢 Miqdorini tanlang:',
     addToCartBtn: '🛒 Savatchaga qo‘shish',
     addedToCart: '✅ Savatchaga qo‘shildi!',

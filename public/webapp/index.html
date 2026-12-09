@@ -227,7 +227,7 @@
 
   <div class="cart-bar hidden" id="cartBar">
     <span id="cartBarCount">🛒 0</span>
-    <span id="cartBarTotal">$0.00</span>
+    <span id="cartBarTotal">0 сум</span>
   </div>
 
   <!-- Pizza Configurator Modal -->
@@ -496,6 +496,8 @@
       ...(state.token ? { 'Authorization': `Bearer ${state.token}` } : {}),
     });
 
+    function fmtPrice(v) { return Number(v || 0).toLocaleString('ru-RU') + ' сум'; }
+
     function loc(obj, field) {
       return obj[`${field}_${state.lang}`] || obj[`${field}_en`] || '';
     }
@@ -559,7 +561,7 @@
       } else {
         bar.classList.remove('hidden');
         document.getElementById('cartBarCount').textContent = `🛒 ${count}`;
-        document.getElementById('cartBarTotal').textContent = `$${total.toFixed(2)}`;
+        document.getElementById('cartBarTotal').textContent = fmtPrice(total);
       }
     }
 
@@ -616,7 +618,7 @@
             </div>
             <div class="card-bottom">
               <span class="card-desc">${esc(new Date(o.created_at).toLocaleString())}</span>
-              <span class="price">$${Number(o.total_price).toFixed(2)}</span>
+              <span class="price">${fmtPrice(o.total_price)}</span>
             </div>
           </div>
         `).join('');
@@ -643,7 +645,7 @@
               <div class="card-title">${esc(loc(p, 'name'))}</div>
               <div class="card-desc">${esc(loc(p, 'description'))}</div>
               <div class="card-bottom">
-                <span class="price">$${price.toFixed(2)}</span>
+                <span class="price">${fmtPrice(price)}</span>
                 <button class="btn" onclick="onSelectProduct('${esc(p.id)}', '${esc(state.tab)}')">${esc(t.add)}</button>
               </div>
             </div>
@@ -705,21 +707,21 @@
       const sizes = ['small', 'medium', 'large'];
       document.getElementById('sizeChips').innerHTML = sizes.map(sz => {
         const pr = Number(d.pizza[`price_${sz}`] ?? d.pizza.base_price);
-        return `<button class="chip ${d.size === sz ? 'selected' : ''}" onclick="setDraftSize('${sz}')">${esc(t[sz])} ($${pr.toFixed(2)})</button>`;
+        return `<button class="chip ${d.size === sz ? 'selected' : ''}" onclick="setDraftSize('${sz}')">${esc(t[sz])} (${fmtPrice(pr)})</button>`;
       }).join('');
 
       document.getElementById('crustChips').innerHTML = state.menu.crusts.map(c => {
         const pr = Number(c.base_price);
-        return `<button class="chip ${d.crustId === c.id ? 'selected' : ''}" onclick="setDraftCrust('${esc(c.id)}')">${esc(loc(c, 'name'))}${pr > 0 ? ` (+$${pr.toFixed(2)})` : ''}</button>`;
+        return `<button class="chip ${d.crustId === c.id ? 'selected' : ''}" onclick="setDraftCrust('${esc(c.id)}')">${esc(loc(c, 'name'))}${pr > 0 ? ` (+${fmtPrice(pr)})` : ''}</button>`;
       }).join('');
 
       document.getElementById('toppingChips').innerHTML = state.menu.toppings.map(tp => {
         const isCheese = tp.code === 'extra-cheese';
         const active = isCheese ? d.extraCheese : d.toppingIds.includes(tp.id);
-        return `<button class="chip ${active ? 'selected' : ''}" onclick="toggleDraftTopping('${esc(tp.id)}', ${isCheese})">${esc(loc(tp, 'name'))} (+$${Number(tp.base_price).toFixed(2)})</button>`;
+        return `<button class="chip ${active ? 'selected' : ''}" onclick="toggleDraftTopping('${esc(tp.id)}', ${isCheese})">${esc(loc(tp, 'name'))} (+${fmtPrice(tp.base_price)})</button>`;
       }).join('');
 
-      document.getElementById('addPizzaBtn').textContent = `${t.add} — $${calcDraftPrice().toFixed(2)}`;
+      document.getElementById('addPizzaBtn').textContent = `${t.add} — ${fmtPrice(calcDraftPrice())}`;
       document.getElementById('pizzaModal').classList.remove('hidden');
     }
 
@@ -762,7 +764,7 @@
         <div class="cart-item">
           <div>
             <div style="font-weight:600">${esc(item.name)}</div>
-            <div class="card-desc">$${(item.unitPrice * item.quantity).toFixed(2)}</div>
+            <div class="card-desc">${fmtPrice(item.unitPrice * item.quantity)}</div>
           </div>
           <div class="qty-ctrl">
             <button class="qty-btn" onclick="changeQty(${idx}, -1)">-</button>
@@ -772,7 +774,7 @@
         </div>
       `).join('');
       const total = state.cart.reduce((s, i) => s + i.unitPrice * i.quantity, 0);
-      document.getElementById('submitOrderBtn').textContent = `${t.checkout} — $${total.toFixed(2)}`;
+      document.getElementById('submitOrderBtn').textContent = `${t.checkout} — ${fmtPrice(total)}`;
     }
 
     window.changeQty = (idx, delta) => {
