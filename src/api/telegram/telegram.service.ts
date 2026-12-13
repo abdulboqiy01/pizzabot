@@ -136,27 +136,19 @@ export class TelegramService implements OnModuleInit, OnModuleDestroy {
 
   private registerHandlers() {
     this.bot.start(async (ctx) => {
-      const { chatId, userId } = this.getIds(ctx);
-      const profile = await this.customerService.getOrCreateProfile(
-        chatId,
-        userId,
-      );
-      const lang = profile.language || 'en';
-      await ctx.reply(TEXTS[lang].welcome, this.getMainKeyboard(lang));
-      await this.sendLanguageSelector(ctx, lang);
+  const { chatId, userId } = this.getIds(ctx);
+  const profile = await this.customerService.getOrCreateProfile(
+    chatId,
+    userId,
+  );
+  const lang = profile.language || 'en';
 
-      if (!profile.full_name) {
-        await this.customerService.setAwaitingField(
-          chatId,
-          userId,
-          'full_name',
-        );
-        await ctx.reply(TEXTS[lang].askFullName, { parse_mode: 'Markdown' });
-      } else if (!profile.phone_number) {
-        await this.customerService.setAwaitingField(chatId, userId, 'phone');
-        await this.askPhoneWithContactButton(ctx, lang);
-      }
-    });
+  // Всегда начинаем сInline-кнопок выбора языка
+  await this.sendLanguageSelector(ctx, lang);
+  
+  // Ждем, пока пользователь нажмет кнопку языка
+  await this.customerService.setAwaitingField(chatId, userId, 'language');
+});
 
     this.bot.command('lang', async (ctx) => {
       const { chatId, userId } = this.getIds(ctx);
