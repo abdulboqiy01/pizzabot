@@ -151,11 +151,16 @@
 
     async function renderStats() {
       const s = await api('/api/admin/stats');
+      const u = s.userStats || {};
       const breakdown = Object.entries(s.byStatus || {}).map(([k, v]) => `<div class="row"><span>${k}</span><strong>${v}</strong></div>`).join('');
       document.getElementById('content').innerHTML = `
         <div class="stats-grid">
           <div class="card"><div class="hint">Заказов сегодня</div><div class="stat-num">${s.totalOrders}</div></div>
           <div class="card"><div class="hint">Выручка сегодня</div><div class="stat-num">${Number(s.totalRevenue).toLocaleString('ru-RU')} сум</div></div>
+          <div class="card"><div class="hint">Уникальных пользователей</div><div class="stat-num">${u.totalUsers ?? 0}</div></div>
+          <div class="card"><div class="hint">Активных (24ч)</div><div class="stat-num">${u.activeUsers ?? 0}</div></div>
+          <div class="card"><div class="hint">Новых за день</div><div class="stat-num">${u.todayUsers ?? 0}</div></div>
+          <div class="card"><div class="hint">Новых за неделю</div><div class="stat-num">${u.weekUsers ?? 0}</div></div>
         </div>
         <div class="card"><strong>По статусам</strong>${breakdown || '<div class="hint">Нет заказов</div>'}</div>
       `;
@@ -163,18 +168,84 @@
 
     async function renderMenu() {
       const items = await api('/api/admin/menu');
-      document.getElementById('content').innerHTML = items.map(p => `
-        <div class="card row">
-          <div>
-            <strong>${p.name_ru || p.name_en}</strong>
-            <div class="hint">[${p.category}] ${Number(p.price_medium ?? p.base_price).toLocaleString('ru-RU')} сум</div>
+      const addForm = `
+        <div class="card">
+          <strong>➕ Добавить товар</strong>
+          <div style="display:grid;gap:8px;margin-top:8px;">
+            <select id="newCat" style="padding:8px;border-radius:8px;background:#111622;color:#fff;border:1px solid #2b3347;">
+              <option value="pizza">pizza</option>
+              <option value="snack">snack</option>
+              <option value="drink">drink</option>
+              <option value="dessert">dessert</option>
+              <option value="promo">promo</option>
+            </select>
+            <input id="newName" placeholder="Название (RU)" style="padding:8px;border-radius:8px;background:#111622;color:#fff;border:1px solid #2b3347;" />
+            <input id="newPrice" type="number" placeholder="Цена (сум)" style="padding:8px;border-radius:8px;background:#111622;color:#fff;border:1px solid #2b3347;" />
+            <input id="newDesc" placeholder="Описание" style="padding:8px;border-radius:8px;background:#111622;color:#fff;border:1px solid #2b3347;" />
+            <input id="newIng" placeholder="Состав" style="padding:8px;border-radius:8px;background:#111622;color:#fff;border:1px solid #2b3347;" />
+            <button class="s-btn current" onclick="createMenu()">Создать товар</button>
           </div>
-          <button class="s-btn ${p.is_available ? 'current' : ''}" onclick="toggleMenu('${p.id}')">
-            ${p.is_available ? '✅ В наличии' : '❌ Скрыто'}
-          </button>
+        </div>
+      `;
+      document.getElementById('content').innerHTML = addForm + items.map(p => `
+        <div class="card">
+          <div class="row">
+            <div>
+              <strong>${p.name_ru || p.name_en}</strong>
+              <div class="hint">[${p.category}] ${Number(p.price_medium ?? p.base_price).toLocaleString('ru-RU')} сум ${p.image_file_id || p.image_url ? '🖼' : '⚠️ нет фото'}</div>
+            </div>
+            <div style="display:flex;gap:6px;">
+              <button class="s-btn" onclick="editMenuPrice('${p.id}', ${Number(p.price_medium ?? p.base_price)})">💰</button>
+              <button class="s-btn ${p.is_available ? 'current' : ''}" onclick="toggleMenu('${p.id}')">
+                ${p.is_available ? '✅' : '❌'}
+              </button>
+              <button class="s-btn" onclick="deleteMenu('${p.id}')">🗑</button>
+            </div>
+          </div>
         </div>
       `).join('');
     }
+
+    window.createMenu = async () => {
+      const category = document.getElementById('newCat').value;
+      const name_ru = document.getElementById('newName').value.trim();
+      const price = Number(document.getElementById('newPrice').value);
+      const description_ru = document.getElementById('newDesc').value.trim();
+      const ingredients_ru = document.getElementById('newIng').value.trim();
+      if (!name_ru || !price) return alert('Укажите название и цену');
+      await api('/api/admin/menu', {
+        method: 'POST',
+        body: JSON.stringify({
+          category,
+          name_ru,
+          name_uz: name_ru,
+          name_en: name_ru,
+          base_price: price,
+          price_medium: category === 'pizza' ? price : null,
+          description_ru,
+          ingredients_ru,
+        }),
+      });
+      renderMenu();
+    };
+
+    window.editMenuPrice = async (id, oldPrice) => {
+      const val = prompt('Новая цена в сумах:', oldPrice);
+      if (!val) return;
+      const price = Number(val);
+      if (!Number.isFinite(price) || price <= 0) return;
+      await api(`/api/admin/menu/${id}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ base_price: price, price_medium: price }),
+      });
+      renderMenu();
+    };
+
+    window.deleteMenu = async (id) => {
+      if (!confirm('Удалить товар?')) return;
+      await api(`/api/admin/menu/${id}`, { method: 'DELETE' });
+      renderMenu();
+    };
 
     window.setStatus = async (id, status) => {
       await api(`/api/admin/orders/${id}/status`, {

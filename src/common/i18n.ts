@@ -61,6 +61,104 @@ export function matchKeyboardAction(
   return null;
 }
 
+export const BELLISSIMO_KB: Record<
+  Language,
+  {
+    menu: string;
+    orders: string;
+    branches: string;
+    feedback: string;
+    settings: string;
+    delivery: string;
+    pickup: string;
+    chooseBranch: string;
+    cart: string;
+    back: string;
+    catPizza: string;
+    catSnack: string;
+    catDrink: string;
+    catDessert: string;
+    catPromo: string;
+    prevPage: string;
+    nextPage: string;
+    changeLocation: string;
+  }
+> = {
+  ru: {
+    menu: '🍕 Меню',
+    orders: '📖 Мои заказы',
+    branches: '🍕 Наши филиалы',
+    feedback: '☎️ Отзыв',
+    settings: '⚙️ Настройки',
+    delivery: '🚙 Доставка',
+    pickup: '🙋‍♂️ Самовывоз',
+    chooseBranch: '📍 Выбрать филиал',
+    cart: '🛒 Корзина',
+    back: '⬅️ Назад',
+    catPizza: '🍕 Пицца',
+    catSnack: '🍟 Закуски',
+    catDrink: '🥤 Напитки',
+    catDessert: '🍰 Десерты',
+    catPromo: '🔥 Акции',
+    prevPage: '⬅️ Пред.',
+    nextPage: '➡️ След.',
+    changeLocation: '📍 Изменить геопозицию',
+  },
+  uz: {
+    menu: '🍕 Menyu',
+    orders: '📖 Buyurtmalarim',
+    branches: '🍕 Filiallarimiz',
+    feedback: '☎️ Fikr bildirish',
+    settings: '⚙️ Sozlamalar',
+    delivery: '🚙 Yetkazib berish',
+    pickup: '🙋‍♂️ Olib ketish',
+    chooseBranch: '📍 Filialni tanlash',
+    cart: '🛒 Savatcha',
+    back: '⬅️ Orqaga',
+    catPizza: '🍕 Pitsa',
+    catSnack: '🍟 Gazaklar',
+    catDrink: '🥤 Ichimliklar',
+    catDessert: '🍰 Desertlar',
+    catPromo: '🔥 Aksiyalar',
+    prevPage: '⬅️ Oldingi',
+    nextPage: '➡️ Keyingi',
+    changeLocation: '📍 Joylashuvni o‘zgartirish',
+  },
+  en: {
+    menu: '🍕 Menu',
+    orders: '📖 My Orders',
+    branches: '🍕 Our Branches',
+    feedback: '☎️ Feedback',
+    settings: '⚙️ Settings',
+    delivery: '🚙 Delivery',
+    pickup: '🙋‍♂️ Pickup',
+    chooseBranch: '📍 Choose Branch',
+    cart: '🛒 Cart',
+    back: '⬅️ Back',
+    catPizza: '🍕 Pizza',
+    catSnack: '🍟 Snacks',
+    catDrink: '🥤 Drinks',
+    catDessert: '🍰 Desserts',
+    catPromo: '🔥 Promos',
+    prevPage: '⬅️ Prev',
+    nextPage: '➡️ Next',
+    changeLocation: '📍 Change Location',
+  },
+};
+
+export type BellissimoAction = keyof (typeof BELLISSIMO_KB)['ru'];
+
+export function matchBellissimoAction(text: string): BellissimoAction | null {
+  const normalized = text.trim();
+  for (const lang of ['ru', 'uz', 'en'] as Language[]) {
+    const map = BELLISSIMO_KB[lang];
+    for (const key of Object.keys(map) as BellissimoAction[]) {
+      if (map[key] === normalized) return key;
+    }
+  }
+  return null;
+}
+
 export function sizeLabel(size: PizzaSize, lang: Language): string {
   const map: Record<Language, Record<PizzaSize, string>> = {
     en: { small: 'S', medium: 'M', large: 'L' },

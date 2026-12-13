@@ -1,4 +1,5 @@
 import { Injectable, OnModuleInit } from '@nestjs/common';
+import * as fs from 'fs';
 import { InjectRepository } from '@nestjs/typeorm';
 import { FindOptionsWhere, In, Repository } from 'typeorm';
 import { ProductEntity } from '../../core/entity/product.entity';
@@ -44,6 +45,7 @@ export class MenuService implements OnModuleInit {
         price_small: 65000,
         price_medium: 85000,
         price_large: 105000,
+        image_url: 'public/images/pepperoni.jpg',
         sort_order: 1,
       },
       {
@@ -62,6 +64,7 @@ export class MenuService implements OnModuleInit {
         price_small: 55000,
         price_medium: 75000,
         price_large: 95000,
+        image_url: 'public/images/margherita.jpg',
         sort_order: 2,
       },
       {
@@ -80,6 +83,7 @@ export class MenuService implements OnModuleInit {
         price_small: 70000,
         price_medium: 90000,
         price_large: 110000,
+        image_url: 'public/images/four-cheese.jpg',
         sort_order: 3,
       },
       {
@@ -98,6 +102,7 @@ export class MenuService implements OnModuleInit {
         price_small: 70000,
         price_medium: 90000,
         price_large: 115000,
+        image_url: 'public/images/bbq-chicken.jpg',
         sort_order: 4,
       },
       {
@@ -116,6 +121,7 @@ export class MenuService implements OnModuleInit {
         price_small: 75000,
         price_medium: 95000,
         price_large: 120000,
+        image_url: 'public/images/supreme.jpg',
         sort_order: 5,
       },
       {
@@ -134,6 +140,7 @@ export class MenuService implements OnModuleInit {
         price_small: 69000,
         price_medium: 89000,
         price_large: 109000,
+        image_url: 'public/images/double-pepperoni.jpg',
         sort_order: 6,
       },
       {
@@ -152,6 +159,7 @@ export class MenuService implements OnModuleInit {
         price_small: 65000,
         price_medium: 85000,
         price_large: 105000,
+        image_url: 'public/images/hawaiian.jpg',
         sort_order: 7,
       },
 
@@ -315,6 +323,70 @@ export class MenuService implements OnModuleInit {
         base_price: 22000,
         sort_order: 3,
       },
+
+      // Desserts
+      {
+        code: 'cheesecake',
+        category: 'dessert',
+        name_en: 'Classic Cheesecake',
+        name_ru: 'Чизкейк классический',
+        name_uz: 'Klassik chizkeyk',
+        description_en: 'Delicate creamy New York style cheesecake.',
+        description_ru: 'Нежный сливочный чизкейк по классическому рецепту.',
+        description_uz: 'Klassik retsept bo‘yicha mayin qaymoqli chizkeyk.',
+        ingredients_en: 'Cream cheese, biscuit base, vanilla',
+        ingredients_ru: 'Сливочный сыр, песочная основа, ваниль',
+        ingredients_uz: 'Qaymoqli pishloq, pechenye asosi, vanil',
+        base_price: 32000,
+        sort_order: 1,
+      },
+      {
+        code: 'chocolate-brownie',
+        category: 'dessert',
+        name_en: 'Chocolate Brownie',
+        name_ru: 'Шоколадный брауни',
+        name_uz: 'Shokoladli brauni',
+        description_en: 'Rich warm chocolate brownie.',
+        description_ru: 'Насыщенный тёплый шоколадный брауни.',
+        description_uz: 'Issiq va mazali shokoladli brauni.',
+        ingredients_en: 'Dark chocolate, butter, cocoa, flour',
+        ingredients_ru: 'Тёмный шоколад, сливочное масло, какао',
+        ingredients_uz: 'Qora shokolad, sariyog‘, kakao',
+        base_price: 28000,
+        sort_order: 2,
+      },
+
+      // Promos
+      {
+        code: 'combo-duo',
+        category: 'promo',
+        name_en: 'Combo for Two',
+        name_ru: 'Комбо на двоих',
+        name_uz: 'Ikki kishilik kombo',
+        description_en: 'Medium Pepperoni + French Fries + Coca-Cola 1L.',
+        description_ru: 'Пепперони (M) + Картофель фри + Coca-Cola 1л по выгодной цене.',
+        description_uz: 'Pepperoni (M) + Kartoshka fri + Coca-Cola 1L chegirmada.',
+        ingredients_en: 'Pepperoni M, French Fries, Coca-Cola 1L',
+        ingredients_ru: 'Пепперони M, Картофель фри, Coca-Cola 1л',
+        ingredients_uz: 'Pepperoni M, Kartoshka fri, Coca-Cola 1L',
+        base_price: 115000,
+        sort_order: 1,
+      },
+      {
+        code: 'family-set',
+        category: 'promo',
+        name_en: 'Family Set',
+        name_ru: 'Семейный сет',
+        name_uz: 'Oilaviy set',
+        description_en: 'Large Supreme + Medium Margherita + Chicken Wings + Coca-Cola 1L.',
+        description_ru: 'Суприм (L) + Маргарита (M) + Крылышки (6 шт) + Coca-Cola 1л.',
+        description_uz: 'Suprim (L) + Margarita (M) + Qanotchalar + Coca-Cola 1L.',
+        ingredients_en: 'Supreme L, Margherita M, Chicken Wings, Coca-Cola 1L',
+        ingredients_ru: 'Суприм L, Маргарита M, Крылышки, Coca-Cola 1л',
+        ingredients_uz: 'Suprim L, Margarita M, Qanotchalar, Coca-Cola 1L',
+        base_price: 235000,
+        sort_order: 2,
+      },
     ];
 
     if (needsMigration) {
@@ -334,13 +406,21 @@ export class MenuService implements OnModuleInit {
     }
 
     if (existing.length > 0) {
-      // Add any newly introduced products (e.g., double-pepperoni, hawaiian, chicken)
+      // Add any newly introduced products and backfill default image_url if missing
       const existingCodes = new Set(existing.map((e) => e.code));
       const missing = seeds.filter((s) => s.code && !existingCodes.has(s.code));
       if (missing.length > 0) {
         await this.productRepo.save(
           missing.map((s) => this.productRepo.create(s)),
         );
+      }
+      for (const s of seeds) {
+        if (!s.image_url) continue;
+        const found = existing.find((e) => e.code === s.code);
+        if (found && !found.image_url) {
+          found.image_url = s.image_url;
+          await this.productRepo.save(found);
+        }
       }
       return;
     }
@@ -508,5 +588,108 @@ export class MenuService implements OnModuleInit {
       unitPrice: Math.round(unitPrice * 100) / 100,
       customizations,
     };
+  }
+
+  async findByLocalizedName(
+    text: string,
+    onlyAvailable = true,
+  ): Promise<ProductEntity | null> {
+    const normalized = text.trim().toLowerCase();
+    const all = await this.getAllProducts();
+    return (
+      all.find((p) => {
+        if (onlyAvailable && !p.is_available) return false;
+        if (p.category === 'topping' || p.category === 'crust') return false;
+        return (
+          p.name_ru.trim().toLowerCase() === normalized ||
+          p.name_uz.trim().toLowerCase() === normalized ||
+          p.name_en.trim().toLowerCase() === normalized
+        );
+      }) || null
+    );
+  }
+
+  async getProductsWithoutPhoto(): Promise<ProductEntity[]> {
+    const all = await this.getAllProducts();
+    return all.filter((p) => {
+      if (p.category === 'topping' || p.category === 'crust') return false;
+      const hasFileId = Boolean(p.image_file_id);
+      const hasValidUrl = Boolean(
+        p.image_url &&
+          (p.image_url.startsWith('http') || fs.existsSync(p.image_url)),
+      );
+      return !hasFileId && !hasValidUrl;
+    });
+  }
+
+  async createProduct(dto: Partial<ProductEntity>): Promise<ProductEntity> {
+    const code =
+      dto.code?.trim() ||
+      `prod-${Date.now()}-${Math.floor(Math.random() * 1000)}`;
+    const entity = this.productRepo.create({
+      code,
+      category: dto.category || 'pizza',
+      name_en: dto.name_en || dto.name_ru || 'Product',
+      name_ru: dto.name_ru || dto.name_en || 'Товар',
+      name_uz: dto.name_uz || dto.name_ru || 'Mahsulot',
+      description_en: dto.description_en || '',
+      description_ru: dto.description_ru || '',
+      description_uz: dto.description_uz || '',
+      ingredients_en: dto.ingredients_en || '',
+      ingredients_ru: dto.ingredients_ru || '',
+      ingredients_uz: dto.ingredients_uz || '',
+      base_price: Number(dto.base_price) || 0,
+      price_small: dto.price_small != null ? Number(dto.price_small) : null,
+      price_medium: dto.price_medium != null ? Number(dto.price_medium) : null,
+      price_large: dto.price_large != null ? Number(dto.price_large) : null,
+      image_file_id: dto.image_file_id || null,
+      image_url: dto.image_url || null,
+      is_available: dto.is_available ?? true,
+      sort_order: dto.sort_order ?? 50,
+    });
+    return this.productRepo.save(entity);
+  }
+
+  async updateProduct(
+    id: string,
+    dto: Partial<ProductEntity>,
+  ): Promise<ProductEntity | null> {
+    const prod = await this.findById(id);
+    if (!prod) return null;
+    if (dto.category !== undefined) prod.category = dto.category;
+    if (dto.name_en !== undefined) prod.name_en = dto.name_en;
+    if (dto.name_ru !== undefined) prod.name_ru = dto.name_ru;
+    if (dto.name_uz !== undefined) prod.name_uz = dto.name_uz;
+    if (dto.description_en !== undefined)
+      prod.description_en = dto.description_en;
+    if (dto.description_ru !== undefined)
+      prod.description_ru = dto.description_ru;
+    if (dto.description_uz !== undefined)
+      prod.description_uz = dto.description_uz;
+    if (dto.ingredients_en !== undefined)
+      prod.ingredients_en = dto.ingredients_en;
+    if (dto.ingredients_ru !== undefined)
+      prod.ingredients_ru = dto.ingredients_ru;
+    if (dto.ingredients_uz !== undefined)
+      prod.ingredients_uz = dto.ingredients_uz;
+    if (dto.base_price !== undefined) prod.base_price = Number(dto.base_price);
+    if (dto.price_small !== undefined)
+      prod.price_small =
+        dto.price_small != null ? Number(dto.price_small) : null;
+    if (dto.price_medium !== undefined)
+      prod.price_medium =
+        dto.price_medium != null ? Number(dto.price_medium) : null;
+    if (dto.price_large !== undefined)
+      prod.price_large =
+        dto.price_large != null ? Number(dto.price_large) : null;
+    if (dto.image_file_id !== undefined) prod.image_file_id = dto.image_file_id;
+    if (dto.image_url !== undefined) prod.image_url = dto.image_url;
+    if (dto.is_available !== undefined) prod.is_available = dto.is_available;
+    return this.productRepo.save(prod);
+  }
+
+  async deleteProduct(id: string): Promise<boolean> {
+    const res = await this.productRepo.delete({ id });
+    return (res.affected ?? 0) > 0;
   }
 }

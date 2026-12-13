@@ -5,10 +5,13 @@ import {
   OnModuleInit,
 } from '@nestjs/common';
 import * as fs from 'fs';
+import * as path from 'path';
 import { Context, Input, Markup, Telegraf } from 'telegraf';
 import { config } from '../../config';
 import {
+  BELLISSIMO_KB,
   formatPrice,
+  matchBellissimoAction,
   MULTI_LANG_PROMPT,
   sizeLabel,
   statusLabel,
@@ -43,6 +46,8 @@ function escapeHtml(text: string): string {
 function escapeMarkdown(text: string): string {
   return text.replace(/([\\_*\[\]`])/g, '\\$1');
 }
+
+const PAGE_SIZE = 8;
 
 @Injectable()
 export class TelegramService implements OnModuleInit, OnModuleDestroy {
@@ -108,11 +113,7 @@ export class TelegramService implements OnModuleInit, OnModuleDestroy {
     }
   }
 
-  private async safeEditOrReply(
-    ctx: Context,
-    text: string,
-    extra: object = {},
-  ) {
+  private async safeEditOrReply(ctx: Context, text: string, extra: object = {}) {
     const msg = ctx.callbackQuery?.message;
     if (msg && 'text' in msg) {
       try {
@@ -126,7 +127,7 @@ export class TelegramService implements OnModuleInit, OnModuleDestroy {
       try {
         await ctx.deleteMessage();
       } catch {
-        // Ignore if cannot delete
+        // Ignore
       }
     }
     await ctx.reply(text, extra);
@@ -158,6 +159,65 @@ export class TelegramService implements OnModuleInit, OnModuleDestroy {
     await ctx.reply(caption, extra);
   }
 
+  // --- Bellissimo Reply Keyboards ---
+
+  private getMainReplyKeyboard(lang: Language) {
+    const k = BELLISSIMO_KB[lang];
+    return Markup.keyboard([
+      [k.menu],
+      [k.orders, k.branches],
+      [k.feedback, k.settings],
+    ])
+      .resize()
+      .persistent();
+  }
+
+  private getCategoriesReplyKeyboard(lang: Language) {
+    const k = BELLISSIMO_KB[lang];
+    return Markup.keyboard([
+      [k.back, k.cart],
+      [k.catPizza, k.catDrink],
+      [k.catSnack, k.catDessert],
+      [k.catPromo],
+    ])
+      .resize()
+      .persistent();
+  }
+
+  private async buildCategoryItemsReplyKeyboard(
+    category: ProductCategory,
+    page: number,
+    lang: Language,
+  ) {
+    const k = BELLISSIMO_KB[lang];
+    const items = await this.menuService.getByCategory(category, true);
+    const totalPages = Math.max(1, Math.ceil(items.length / PAGE_SIZE));
+    const safePage = Math.max(0, Math.min(page, totalPages - 1));
+    const slice = items.slice(safePage * PAGE_SIZE, (safePage + 1) * PAGE_SIZE);
+
+    const rows: string[][] = [[k.back, k.cart]];
+    for (let i = 0; i < slice.length; i += 2) {
+      const row = [this.menuService.getLocalizedName(slice[i], lang)];
+      if (slice[i + 1]) {
+        row.push(this.menuService.getLocalizedName(slice[i + 1], lang));
+      }
+      rows.push(row);
+    }
+
+    if (totalPages > 1) {
+      const nav: string[] = [];
+      if (safePage > 0) nav.push(k.prevPage);
+      if (safePage < totalPages - 1) nav.push(k.nextPage);
+      if (nav.length > 0) rows.push(nav);
+    }
+
+    return {
+      items,
+      keyboard: Markup.keyboard(rows).resize().persistent(),
+      safePage,
+    };
+  }
+
   private registerHandlers() {
     // --- Commands ---
     this.bot.start(async (ctx) => {
@@ -168,7 +228,7 @@ export class TelegramService implements OnModuleInit, OnModuleDestroy {
         'ru',
         username,
       );
-      await this.continueRegistrationOrShowMenu(ctx, profile);
+      await this.continueRegistrationOrShowMain(ctx, profile);
     });
 
     this.bot.command('menu', async (ctx) => {
@@ -180,9 +240,9 @@ export class TelegramService implements OnModuleInit, OnModuleDestroy {
         username,
       );
       if (!profile.registration_completed) {
-        return this.continueRegistrationOrShowMenu(ctx, profile);
+        return this.continueRegistrationOrShowMain(ctx, profile);
       }
-      await this.showCategories(ctx, profile.language, false);
+      await this.openCategoriesMenu(ctx, chatId, userId, profile.language);
     });
 
     this.bot.command('cart', async (ctx) => {
@@ -194,7 +254,7 @@ export class TelegramService implements OnModuleInit, OnModuleDestroy {
         username,
       );
       if (!profile.registration_completed) {
-        return this.continueRegistrationOrShowMenu(ctx, profile);
+        return this.continueRegistrationOrShowMain(ctx, profile);
       }
       await this.showCart(ctx, chatId, userId, profile.language, false);
     });
@@ -208,7 +268,7 @@ export class TelegramService implements OnModuleInit, OnModuleDestroy {
         username,
       );
       if (!profile.registration_completed) {
-        return this.continueRegistrationOrShowMenu(ctx, profile);
+        return this.continueRegistrationOrShowMain(ctx, profile);
       }
       await this.showOrders(ctx, chatId, userId, profile.language, false);
     });
@@ -222,7 +282,7 @@ export class TelegramService implements OnModuleInit, OnModuleDestroy {
         username,
       );
       if (!profile.registration_completed) {
-        return this.continueRegistrationOrShowMenu(ctx, profile);
+        return this.continueRegistrationOrShowMain(ctx, profile);
       }
       await this.showProfile(ctx, profile, false);
     });
@@ -257,7 +317,7 @@ export class TelegramService implements OnModuleInit, OnModuleDestroy {
       await this.showAdminHome(ctx, false);
     });
 
-    // --- Contact Handler (Phone Registration) ---
+    // --- Contact Handler ---
     this.bot.on('contact', async (ctx) => {
       const { chatId, userId, username } = this.getIds(ctx);
       const contact = ctx.message.contact;
@@ -280,7 +340,6 @@ export class TelegramService implements OnModuleInit, OnModuleDestroy {
         contact.phone_number,
       );
       await this.customerService.setAwaitingField(chatId, userId, null);
-
       await ctx.reply(TEXTS[lang].phoneUpdated, Markup.removeKeyboard());
 
       const updated = await this.customerService.getOrCreateProfile(
@@ -288,13 +347,13 @@ export class TelegramService implements OnModuleInit, OnModuleDestroy {
         userId,
       );
       if (!updated.registration_completed) {
-        await this.askDeliveryMethod(ctx, lang);
+        await this.askDeliveryMethodReply(ctx, chatId, userId, lang, false);
       } else {
-        await this.showProfile(ctx, updated, false);
+        await this.showMainMenu(ctx, chatId, userId, lang);
       }
     });
 
-    // --- Location Handler (Delivery Coordinates) ---
+    // --- Location Handler ---
     this.bot.on('location', async (ctx) => {
       const { chatId, userId, username } = this.getIds(ctx);
       const loc = ctx.message.location;
@@ -305,6 +364,8 @@ export class TelegramService implements OnModuleInit, OnModuleDestroy {
         username,
       );
       const lang = profile.language || 'ru';
+      const t = TEXTS[lang];
+      const k = BELLISSIMO_KB[lang];
 
       await this.customerService.setLocation(
         chatId,
@@ -315,8 +376,11 @@ export class TelegramService implements OnModuleInit, OnModuleDestroy {
       await this.customerService.setRegistrationCompleted(chatId, userId, true);
       await this.customerService.setAwaitingField(chatId, userId, null);
 
-      await ctx.reply(TEXTS[lang].locationSaved, Markup.removeKeyboard());
-      await this.showMainMenu(ctx, lang, false);
+      await ctx.reply(
+        `${t.locationSaved}\n📍 ${loc.latitude.toFixed(5)}, ${loc.longitude.toFixed(5)}`,
+        Markup.keyboard([[k.changeLocation], [k.menu]]).resize().oneTime(),
+      );
+      await this.showMainMenu(ctx, chatId, userId, lang);
     });
 
     // --- Photo Handler (Admin product photo upload) ---
@@ -341,14 +405,12 @@ export class TelegramService implements OnModuleInit, OnModuleDestroy {
       );
       await this.customerService.setAwaitingField(chatId, userId, null);
       if (updated) {
-        await ctx.reply(
-          `✅ Фото для "${updated.name_ru}" сохранено (file_id обновлен)!`,
-        );
+        await ctx.reply(`✅ Фото для "${updated.name_ru}" сохранено!`);
       }
       await this.showAdminHome(ctx, false);
     });
 
-    // --- Callback Queries ---
+    // --- Callback Queries (Inline actions for language, product cards, cart, orders, profile, admin) ---
     this.bot.on('callback_query', async (ctx) => {
       const data =
         'data' in ctx.callbackQuery ? ctx.callbackQuery.data : undefined;
@@ -365,6 +427,11 @@ export class TelegramService implements OnModuleInit, OnModuleDestroy {
       const t = TEXTS[lang];
 
       try {
+        if (data === 'noop') {
+          await this.safeAnswerCb(ctx);
+          return;
+        }
+
         // Language selection
         if (data.startsWith('l:')) {
           const newLang = data.split(':')[1] as Language;
@@ -375,135 +442,22 @@ export class TelegramService implements OnModuleInit, OnModuleDestroy {
           );
           await this.safeAnswerCb(ctx);
           await this.safeEditOrReply(ctx, TEXTS[newLang].langUpdated);
-          await this.continueRegistrationOrShowMenu(ctx, updated);
+          await this.continueRegistrationOrShowMain(ctx, updated);
           return;
         }
 
-        // Ignore decorative header buttons
-        if (data === 'noop') {
-          await this.safeAnswerCb(ctx);
-          return;
-        }
-
-        // Delivery method selection (Registration or Profile change)
-        if (data === 'dl:del') {
-          await this.safeAnswerCb(ctx);
-          await this.customerService.setAwaitingField(
-            chatId,
-            userId,
-            'location',
-          );
-          await ctx.reply(t.askLocation, {
-            ...Markup.keyboard([
-              [Markup.button.locationRequest(t.sendLocationBtn)],
-            ])
-              .resize()
-              .oneTime(),
-          });
-          return;
-        }
-
-        if (data === 'dl:pck') {
-          await this.safeAnswerCb(ctx);
-          await this.showBranchSelector(ctx, lang);
-          return;
-        }
-
-        if (data.startsWith('dl:br:')) {
-          const branchId = data.split(':')[2];
-          const branch = await this.branchService.findById(branchId);
-          if (!branch) {
-            await this.safeAnswerCb(ctx);
-            return;
-          }
-          await this.customerService.setBranch(chatId, userId, branch.id);
-          await this.customerService.setRegistrationCompleted(
-            chatId,
-            userId,
-            true,
-          );
-          await this.customerService.setAwaitingField(chatId, userId, null);
-          await this.safeAnswerCb(ctx);
-          const brName = this.branchService.getLocalizedName(branch, lang);
-          await this.safeEditOrReply(ctx, t.branchSelected(brName));
-          await this.showMainMenu(ctx, lang, false);
-          return;
-        }
-
-        // Guard: require completed registration for store actions
-        if (!profile.registration_completed && !data.startsWith('a:')) {
-          await this.safeAnswerCb(ctx);
-          await this.continueRegistrationOrShowMenu(ctx, profile);
-          return;
-        }
-
-        // Main menu navigation
-        if (data === 'm:home') {
-          await this.safeAnswerCb(ctx);
-          await this.showMainMenu(ctx, lang, true);
-          return;
-        }
-        if (data === 'm:cats') {
-          await this.safeAnswerCb(ctx);
-          await this.showCategories(ctx, lang, true);
-          return;
-        }
-        if (data === 'm:cart') {
-          await this.safeAnswerCb(ctx);
-          await this.showCart(ctx, chatId, userId, lang, true);
-          return;
-        }
-        if (data === 'm:orders') {
-          await this.safeAnswerCb(ctx);
-          await this.showOrders(ctx, chatId, userId, lang, true);
-          return;
-        }
-        if (data === 'm:prof') {
-          await this.safeAnswerCb(ctx);
-          await this.showProfile(ctx, profile, true);
-          return;
-        }
-        if (data === 'm:cont') {
-          await this.safeAnswerCb(ctx);
-          await this.safeEditOrReply(ctx, t.contactsText, {
-            parse_mode: 'Markdown',
-            ...Markup.inlineKeyboard([
-              [Markup.button.callback(t.backBtn, 'm:home')],
-            ]),
-          });
-          return;
-        }
-
-        // Categories
-        if (data.startsWith('c:')) {
-          const category = data.split(':')[1] as ProductCategory;
-          await this.safeAnswerCb(ctx);
-          await this.showCategoryItems(ctx, category, lang, true);
-          return;
-        }
-
-        // Select Pizza -> Send separate Photo Card
-        if (data.startsWith('p:')) {
-          const productId = data.split(':')[1];
-          await this.safeAnswerCb(ctx);
-          await this.sendPizzaCard(ctx, chatId, userId, productId, lang);
-          return;
-        }
-
-        // Draft pizza controls
+        // Draft Pizza / Item card controls
         if (data.startsWith('d:sz:')) {
-          const size = data.split(':')[2] as PizzaSize;
           await this.safeAnswerCb(ctx);
           await this.updateDraftAndRefreshCard(ctx, chatId, userId, lang, {
-            size,
+            size: data.split(':')[2] as PizzaSize,
           });
           return;
         }
         if (data.startsWith('d:cr:')) {
-          const crustId = data.split(':')[2];
           await this.safeAnswerCb(ctx);
           await this.updateDraftAndRefreshCard(ctx, chatId, userId, lang, {
-            crustId,
+            crustId: data.split(':')[2],
           });
           return;
         }
@@ -520,8 +474,8 @@ export class TelegramService implements OnModuleInit, OnModuleDestroy {
           return;
         }
         if (data.startsWith('d:tp:')) {
-          const topId = data.split(':')[2];
           await this.safeAnswerCb(ctx);
+          const topId = data.split(':')[2];
           const session = await this.customerService.getOrCreateSession(
             chatId,
             userId,
@@ -564,28 +518,6 @@ export class TelegramService implements OnModuleInit, OnModuleDestroy {
           return;
         }
 
-        // Add non-pizza item directly to cart
-        if (data.startsWith('i:add:')) {
-          const productId = data.split(':')[2];
-          const product = await this.menuService.findById(productId);
-          if (!product || !product.is_available) {
-            await this.safeAnswerCb(ctx, t.noProducts, true);
-            return;
-          }
-          await this.cartService.addItem({
-            chatId,
-            userId,
-            productId: product.id,
-            productName: this.menuService.getLocalizedName(product, lang),
-            size: null,
-            quantity: 1,
-            unitPrice: Number(product.base_price),
-            customizations: {},
-          });
-          await this.safeAnswerCb(ctx, t.addedToCart);
-          return;
-        }
-
         // Cart controls
         if (data.startsWith('k:+:')) {
           await this.cartService.updateQuantity(
@@ -621,8 +553,13 @@ export class TelegramService implements OnModuleInit, OnModuleDestroy {
           await this.showCart(ctx, chatId, userId, lang, true);
           return;
         }
+        if (data === 'm:cats') {
+          await this.safeAnswerCb(ctx);
+          await this.openCategoriesMenu(ctx, chatId, userId, lang);
+          return;
+        }
 
-        // Checkout & Order confirmation
+        // Checkout & Orders
         if (data === 'o:rev') {
           await this.safeAnswerCb(ctx);
           await this.showOrderConfirmation(ctx, chatId, userId, lang);
@@ -640,12 +577,7 @@ export class TelegramService implements OnModuleInit, OnModuleDestroy {
         }
         if (data === 'o:cnc') {
           await this.safeAnswerCb(ctx);
-          await this.safeEditOrReply(ctx, t.orderCancelledAction, {
-            ...Markup.inlineKeyboard([
-              [Markup.button.callback(t.cartBtn, 'm:cart')],
-              [Markup.button.callback(t.backBtn, 'm:home')],
-            ]),
-          });
+          await this.safeEditOrReply(ctx, t.orderCancelledAction);
           return;
         }
         if (data.startsWith('o:uc:')) {
@@ -664,7 +596,7 @@ export class TelegramService implements OnModuleInit, OnModuleDestroy {
           return;
         }
 
-        // Profile actions
+        // Profile / Settings actions
         if (data === 'pr:name') {
           await this.safeAnswerCb(ctx);
           await this.customerService.setAwaitingField(
@@ -678,18 +610,19 @@ export class TelegramService implements OnModuleInit, OnModuleDestroy {
         if (data === 'pr:phone') {
           await this.safeAnswerCb(ctx);
           await this.customerService.setAwaitingField(chatId, userId, 'phone');
-          await ctx.reply(t.askPhone, {
-            ...Markup.keyboard([
+          await ctx.reply(
+            t.askPhone,
+            Markup.keyboard([
               [Markup.button.contactRequest(t.shareContactBtn)],
             ])
               .resize()
               .oneTime(),
-          });
+          );
           return;
         }
         if (data === 'pr:del') {
           await this.safeAnswerCb(ctx);
-          await this.askDeliveryMethod(ctx, lang);
+          await this.askDeliveryMethodReply(ctx, chatId, userId, lang, true);
           return;
         }
         if (data === 'pr:lang') {
@@ -700,7 +633,7 @@ export class TelegramService implements OnModuleInit, OnModuleDestroy {
         if (data === 'pr:clr') {
           await this.safeAnswerCb(ctx);
           await this.customerService.deletePersonalData(chatId, userId);
-          await ctx.reply(t.dataDeleted);
+          await ctx.reply(t.dataDeleted, Markup.removeKeyboard());
           return;
         }
 
@@ -720,7 +653,7 @@ export class TelegramService implements OnModuleInit, OnModuleDestroy {
       }
     });
 
-    // --- Text Messages ---
+    // --- Text Messages (Bellissimo Reply Keyboard Navigation + Forms + AI) ---
     this.bot.on('text', async (ctx) => {
       const text = ctx.message.text.trim();
       const { chatId, userId, username } = this.getIds(ctx);
@@ -737,53 +670,51 @@ export class TelegramService implements OnModuleInit, OnModuleDestroy {
         chatId,
         userId,
       );
+      const state = session.awaiting_field || 'main';
 
-      // Admin awaiting inputs
-      if (this.isAdmin(userId) && session.awaiting_field) {
-        if (session.awaiting_field.startsWith('admin_price:')) {
-          const prodId = session.awaiting_field.split(':')[1];
+      // 1. Admin inputs
+      if (this.isAdmin(userId)) {
+        if (state.startsWith('admin_price:')) {
+          const prodId = state.split(':')[1];
           const num = Number(text.replace(/[^\d.]/g, ''));
           if (!Number.isFinite(num) || num <= 0) {
             await ctx.reply('⚠️ Введите корректную цену в сумах (например: 85000)');
             return;
           }
           const updated = await this.menuService.updateProductPrice(prodId, num);
-          await this.customerService.setAwaitingField(chatId, userId, null);
+          await this.customerService.setAwaitingField(chatId, userId, 'main');
           if (updated) {
             await ctx.reply(
-              `✅ Цена для "${updated.name_ru}" обновлена на ${formatPrice(num, 'ru')}.`,
+              `✅ Цена для "${updated.name_ru}" обновлена: ${formatPrice(num, 'ru')}`,
             );
           }
           await this.showAdminHome(ctx, false);
           return;
         }
-        if (session.awaiting_field === 'admin_add_branch') {
+        if (state === 'admin_add_branch') {
           await this.branchService.createBranch({
             name_ru: text,
             name_uz: text,
             name_en: text,
           });
-          await this.customerService.setAwaitingField(chatId, userId, null);
+          await this.customerService.setAwaitingField(chatId, userId, 'main');
           await ctx.reply(`✅ Филиал "${text}" добавлен!`);
           await this.showAdminHome(ctx, false);
           return;
         }
       }
 
-      // Registration / Profile edit states
-      if (
-        session.awaiting_field === 'full_name' ||
-        session.awaiting_field === 'edit_name'
-      ) {
+      // 2. Mandatory Registration Steps
+      if (state === 'full_name' || state === 'edit_name') {
         if (text.length < 2 || text.startsWith('/')) {
           await ctx.reply(t.invalidName);
           return;
         }
-        const isEdit = session.awaiting_field === 'edit_name';
+        const isEdit = state === 'edit_name';
         await this.customerService.setFullName(chatId, userId, text);
         await this.customerService.setAwaitingField(chatId, userId, null);
         if (isEdit) {
-          await ctx.reply(t.nameUpdated);
+          await ctx.reply(t.nameUpdated, this.getMainReplyKeyboard(lang));
           const refreshed = await this.customerService.getOrCreateProfile(
             chatId,
             userId,
@@ -795,39 +726,237 @@ export class TelegramService implements OnModuleInit, OnModuleDestroy {
           chatId,
           userId,
         );
-        await this.continueRegistrationOrShowMenu(ctx, refreshed);
+        await this.continueRegistrationOrShowMain(ctx, refreshed);
         return;
       }
 
-      if (session.awaiting_field === 'phone') {
-        await ctx.reply(t.invalidPhone, {
-          ...Markup.keyboard([
-            [Markup.button.contactRequest(t.shareContactBtn)],
-          ])
+      if (state === 'phone') {
+        await ctx.reply(
+          t.invalidPhone,
+          Markup.keyboard([[Markup.button.contactRequest(t.shareContactBtn)]])
             .resize()
             .oneTime(),
-        });
+        );
         return;
       }
 
-      if (session.awaiting_field === 'location') {
-        await ctx.reply(t.needLocationMsg, {
-          ...Markup.keyboard([
-            [Markup.button.locationRequest(t.sendLocationBtn)],
-          ])
+      if (state === 'location') {
+        if (matchBellissimoAction(text) === 'back') {
+          await this.askDeliveryMethodReply(
+            ctx,
+            chatId,
+            userId,
+            lang,
+            profile.registration_completed,
+          );
+          return;
+        }
+        await ctx.reply(
+          t.needLocationMsg,
+          Markup.keyboard([[Markup.button.locationRequest(t.sendLocationBtn)]])
             .resize()
             .oneTime(),
-        });
+        );
         return;
       }
 
-      // Prevent skipping incomplete registration
+      // 3. Delivery vs Pickup Reply Keyboard flow
+      const action = matchBellissimoAction(text);
+      if (action === 'delivery') {
+        await this.customerService.setAwaitingField(chatId, userId, 'location');
+        await ctx.reply(
+          t.askLocation,
+          Markup.keyboard([[Markup.button.locationRequest(t.sendLocationBtn)]])
+            .resize()
+            .oneTime(),
+        );
+        return;
+      }
+
+      if (action === 'pickup') {
+        await this.customerService.setAwaitingField(
+          chatId,
+          userId,
+          'pickup_choose',
+        );
+        const k = BELLISSIMO_KB[lang];
+        await ctx.reply(
+          t.chooseBranch,
+          Markup.keyboard([[k.chooseBranch], [k.back]]).resize().persistent(),
+        );
+        return;
+      }
+
+      if (action === 'chooseBranch' || state === 'pickup_branch_list') {
+        if (action === 'chooseBranch') {
+          const branches = await this.branchService.getActiveBranches();
+          const k = BELLISSIMO_KB[lang];
+          const rows = branches.map((b) => [
+            this.branchService.getLocalizedName(b, lang),
+          ]);
+          rows.push([k.back]);
+          await this.customerService.setAwaitingField(
+            chatId,
+            userId,
+            'pickup_branch_list',
+          );
+          await ctx.reply(
+            t.chooseBranch,
+            Markup.keyboard(rows).resize().persistent(),
+          );
+          return;
+        }
+
+        if (action !== 'back') {
+          const branches = await this.branchService.getActiveBranches();
+          const matched = branches.find(
+            (b) =>
+              b.name_ru === text || b.name_uz === text || b.name_en === text,
+          );
+          if (matched) {
+            await this.customerService.setBranch(chatId, userId, matched.id);
+            await this.customerService.setRegistrationCompleted(
+              chatId,
+              userId,
+              true,
+            );
+            await this.customerService.setAwaitingField(chatId, userId, 'main');
+            await ctx.reply(
+              t.branchSelected(this.branchService.getLocalizedName(matched, lang)),
+            );
+            await this.showMainMenu(ctx, chatId, userId, lang);
+            return;
+          }
+        }
+      }
+
+      // Guard: incomplete registration cannot skip
       if (!profile.registration_completed) {
-        await this.continueRegistrationOrShowMenu(ctx, profile);
+        await this.continueRegistrationOrShowMain(ctx, profile);
         return;
       }
 
-      // Natural language ordering via Gemini AI
+      // 4. Feedback input
+      if (state === 'feedback') {
+        if (action === 'back') {
+          await this.showMainMenu(ctx, chatId, userId, lang);
+          return;
+        }
+        for (const adminId of config.ADMIN_IDS) {
+          try {
+            await this.bot.telegram.sendMessage(
+              adminId,
+              `☎️ Отзыв от ${profile.full_name || userId} (${profile.phone_number || '-'}):\n\n${text}`,
+            );
+          } catch {
+            // Ignore
+          }
+        }
+        await ctx.reply('✅ Спасибо за ваш отзыв!');
+        await this.showMainMenu(ctx, chatId, userId, lang);
+        return;
+      }
+
+      // 5. Bellissimo Reply Keyboard Navigation
+      if (action === 'changeLocation') {
+        await this.customerService.setAwaitingField(chatId, userId, 'location');
+        await ctx.reply(
+          t.askLocation,
+          Markup.keyboard([[Markup.button.locationRequest(t.sendLocationBtn)]])
+            .resize()
+            .oneTime(),
+        );
+        return;
+      }
+
+      if (action === 'menu') {
+        await this.openCategoriesMenu(ctx, chatId, userId, lang);
+        return;
+      }
+      if (action === 'cart') {
+        await this.showCart(ctx, chatId, userId, lang, false);
+        return;
+      }
+      if (action === 'orders') {
+        await this.showOrders(ctx, chatId, userId, lang, false);
+        return;
+      }
+      if (action === 'branches') {
+        const branches = await this.branchService.getActiveBranches();
+        const list = branches
+          .map((b) => `🏪 *${escapeMarkdown(this.branchService.getLocalizedName(b, lang))}*`)
+          .join('\n');
+        await ctx.reply(list || '🏪 Главный филиал', {
+          parse_mode: 'Markdown',
+          ...this.getMainReplyKeyboard(lang),
+        });
+        return;
+      }
+      if (action === 'feedback') {
+        await this.customerService.setAwaitingField(chatId, userId, 'feedback');
+        const k = BELLISSIMO_KB[lang];
+        await ctx.reply(
+          '☎️ Напишите ваш отзыв или предложение:',
+          Markup.keyboard([[k.back]]).resize().persistent(),
+        );
+        return;
+      }
+      if (action === 'settings') {
+        await this.showProfile(ctx, profile, false);
+        return;
+      }
+
+      // Category buttons
+      const catMap: Partial<Record<NonNullable<typeof action>, ProductCategory>> =
+        {
+          catPizza: 'pizza',
+          catSnack: 'snack',
+          catDrink: 'drink',
+          catDessert: 'dessert',
+          catPromo: 'promo',
+        };
+      if (action && catMap[action]) {
+        await this.openCategoryReply(ctx, chatId, userId, catMap[action], 0, lang);
+        return;
+      }
+
+      // Pagination in category
+      if ((action === 'prevPage' || action === 'nextPage') && state.startsWith('cat:')) {
+        const [, cat, pageStr] = state.split(':');
+        const curPage = Number(pageStr) || 0;
+        const nextPage = action === 'nextPage' ? curPage + 1 : Math.max(0, curPage - 1);
+        await this.openCategoryReply(
+          ctx,
+          chatId,
+          userId,
+          cat as ProductCategory,
+          nextPage,
+          lang,
+        );
+        return;
+      }
+
+      // Back button navigation
+      if (action === 'back') {
+        if (state.startsWith('cat:')) {
+          await this.openCategoriesMenu(ctx, chatId, userId, lang);
+          return;
+        }
+        await this.showMainMenu(ctx, chatId, userId, lang);
+        return;
+      }
+
+      // 6. Product selection by Reply Keyboard button name
+      const matchedProduct = await this.menuService.findByLocalizedName(
+        text,
+        true,
+      );
+      if (matchedProduct) {
+        await this.sendProductCard(ctx, chatId, userId, matchedProduct, lang);
+        return;
+      }
+
+      // 7. Natural language ordering via Gemini AI
       await ctx.sendChatAction('typing');
       const [products, cart] = await Promise.all([
         this.menuService.getAllProducts(),
@@ -850,14 +979,13 @@ export class TelegramService implements OnModuleInit, OnModuleDestroy {
         text,
         aiResult.reply,
       );
-
       await this.applyAiAction(ctx, chatId, userId, lang, aiResult);
     });
   }
 
-  // --- Registration Flow ---
+  // --- Registration & Navigation Helpers ---
 
-  private async continueRegistrationOrShowMenu(
+  private async continueRegistrationOrShowMain(
     ctx: Context,
     profile: CustomerProfileEntity,
   ) {
@@ -870,7 +998,7 @@ export class TelegramService implements OnModuleInit, OnModuleDestroy {
       profile.phone_number &&
       profile.delivery_type
     ) {
-      await this.showMainMenu(ctx, lang, false);
+      await this.showMainMenu(ctx, profile.chat_id, profile.user_id, lang);
       return;
     }
 
@@ -885,7 +1013,7 @@ export class TelegramService implements OnModuleInit, OnModuleDestroy {
         profile.user_id,
         'full_name',
       );
-      await ctx.reply(t.askName);
+      await ctx.reply(t.askName, Markup.removeKeyboard());
       return;
     }
 
@@ -895,16 +1023,23 @@ export class TelegramService implements OnModuleInit, OnModuleDestroy {
         profile.user_id,
         'phone',
       );
-      await ctx.reply(t.askPhone, {
-        ...Markup.keyboard([[Markup.button.contactRequest(t.shareContactBtn)]])
+      await ctx.reply(
+        t.askPhone,
+        Markup.keyboard([[Markup.button.contactRequest(t.shareContactBtn)]])
           .resize()
           .oneTime(),
-      });
+      );
       return;
     }
 
     if (!profile.delivery_type) {
-      await this.askDeliveryMethod(ctx, lang);
+      await this.askDeliveryMethodReply(
+        ctx,
+        profile.chat_id,
+        profile.user_id,
+        lang,
+        false,
+      );
       return;
     }
 
@@ -913,7 +1048,7 @@ export class TelegramService implements OnModuleInit, OnModuleDestroy {
       profile.user_id,
       true,
     );
-    await this.showMainMenu(ctx, lang, false);
+    await this.showMainMenu(ctx, profile.chat_id, profile.user_id, lang);
   }
 
   private async sendLanguageSelector(ctx: Context) {
@@ -927,154 +1062,125 @@ export class TelegramService implements OnModuleInit, OnModuleDestroy {
     );
   }
 
-  private async askDeliveryMethod(ctx: Context, lang: Language) {
+  private async askDeliveryMethodReply(
+    ctx: Context,
+    chatId: string,
+    userId: string,
+    lang: Language,
+    allowBack: boolean,
+  ) {
     const t = TEXTS[lang];
+    const k = BELLISSIMO_KB[lang];
+    await this.customerService.setAwaitingField(
+      chatId,
+      userId,
+      'delivery_choice',
+    );
+    const rows: string[][] = [[k.delivery, k.pickup]];
+    if (allowBack) rows.push([k.back]);
     await ctx.reply(
       t.askDeliveryMethod,
-      Markup.inlineKeyboard([
-        [
-          Markup.button.callback(t.deliveryBtn, 'dl:del'),
-          Markup.button.callback(t.pickupBtn, 'dl:pck'),
-        ],
-      ]),
+      Markup.keyboard(rows).resize().persistent(),
     );
   }
 
-  private async showBranchSelector(ctx: Context, lang: Language) {
-    const t = TEXTS[lang];
-    const branches = await this.branchService.getActiveBranches();
-    const buttons = branches.map((b) => [
-      Markup.button.callback(
-        `📍 ${this.branchService.getLocalizedName(b, lang)}`,
-        `dl:br:${b.id}`,
-      ),
-    ]);
-    await this.safeEditOrReply(ctx, t.chooseBranch, Markup.inlineKeyboard(buttons));
-  }
-
-  // --- Main Menu & Inline Catalog ---
-
-  private async showMainMenu(ctx: Context, lang: Language, edit = false) {
-    const t = TEXTS[lang];
-    const buttons: ReturnType<typeof Markup.button.callback>[][] = [
-      [Markup.button.callback(t.menuBtn, 'm:cats')],
-      [Markup.button.callback(t.cartBtn, 'm:cart')],
-      [Markup.button.callback(t.ordersBtn, 'm:orders')],
-      [Markup.button.callback(t.profileBtn, 'm:prof')],
-      [Markup.button.callback(t.contactsBtn, 'm:cont')],
-    ];
-    const kb = Markup.inlineKeyboard(buttons);
-    if (edit) {
-      await this.safeEditOrReply(ctx, t.mainMenuTitle, kb);
-    } else {
-      await ctx.reply(t.mainMenuTitle, kb);
-    }
-  }
-
-  private async showCategories(ctx: Context, lang: Language, edit = false) {
-    const t = TEXTS[lang];
-    const kb = Markup.inlineKeyboard([
-      [Markup.button.callback(t.catPizza, 'c:pizza')],
-      [Markup.button.callback(t.catSnack, 'c:snack')],
-      [Markup.button.callback(t.catDrink, 'c:drink')],
-      [Markup.button.callback(t.catDessert, 'c:dessert')],
-      [Markup.button.callback(t.catPromo, 'c:promo')],
-      [Markup.button.callback(t.backBtn, 'm:home')],
-    ]);
-    if (edit) {
-      await this.safeEditOrReply(ctx, t.categoriesTitle, {
-        parse_mode: 'Markdown',
-        ...kb,
-      });
-    } else {
-      await ctx.reply(t.categoriesTitle, { parse_mode: 'Markdown', ...kb });
-    }
-  }
-
-  private async showCategoryItems(
+  private async showMainMenu(
     ctx: Context,
-    category: ProductCategory,
+    chatId: string,
+    userId: string,
     lang: Language,
-    edit = false,
   ) {
-    const t = TEXTS[lang];
-    const items = await this.menuService.getByCategory(category, true);
+    await this.customerService.setAwaitingField(chatId, userId, 'main');
+    await ctx.reply(TEXTS[lang].mainMenuTitle, this.getMainReplyKeyboard(lang));
+  }
+
+  private async openCategoriesMenu(
+    ctx: Context,
+    chatId: string,
+    userId: string,
+    lang: Language,
+  ) {
+    await this.customerService.setAwaitingField(
+      chatId,
+      userId,
+      'menu_categories',
+    );
+    await ctx.reply(
+      TEXTS[lang].categoriesTitle,
+      {
+        parse_mode: 'Markdown',
+        ...this.getCategoriesReplyKeyboard(lang),
+      },
+    );
+  }
+
+  private async openCategoryReply(
+    ctx: Context,
+    chatId: string,
+    userId: string,
+    category: ProductCategory,
+    page: number,
+    lang: Language,
+  ) {
+    const { items, keyboard, safePage } =
+      await this.buildCategoryItemsReplyKeyboard(category, page, lang);
+    await this.customerService.setAwaitingField(
+      chatId,
+      userId,
+      `cat:${category}:${safePage}`,
+    );
 
     if (items.length === 0) {
-      const kb = Markup.inlineKeyboard([
-        [Markup.button.callback(t.backBtn, 'm:cats')],
-      ]);
-      if (edit) {
-        await this.safeEditOrReply(ctx, t.noProducts, kb);
-      } else {
-        await ctx.reply(t.noProducts, kb);
-      }
+      await ctx.reply(TEXTS[lang].noProducts, keyboard);
       return;
     }
 
-    const rows: ReturnType<typeof Markup.button.callback>[][] = [];
-    if (category === 'pizza') {
-      // First row: 2 pizzas if available, then 1 per row
-      if (items.length >= 2) {
-        rows.push([
-          Markup.button.callback(
-            this.menuService.getLocalizedName(items[0], lang),
-            `p:${items[0].id}`,
-          ),
-          Markup.button.callback(
-            this.menuService.getLocalizedName(items[1], lang),
-            `p:${items[1].id}`,
-          ),
-        ]);
-        for (let i = 2; i < items.length; i++) {
-          rows.push([
-            Markup.button.callback(
-              this.menuService.getLocalizedName(items[i], lang),
-              `p:${items[i].id}`,
-            ),
-          ]);
-        }
-      } else {
-        for (const item of items) {
-          rows.push([
-            Markup.button.callback(
-              this.menuService.getLocalizedName(item, lang),
-              `p:${item.id}`,
-            ),
-          ]);
-        }
-      }
-      rows.push([Markup.button.callback(t.backBtn, 'm:cats')]);
-      const kb = Markup.inlineKeyboard(rows);
-      if (edit) {
-        await this.safeEditOrReply(ctx, t.choosePizzaTitle, kb);
-      } else {
-        await ctx.reply(t.choosePizzaTitle, kb);
-      }
-      return;
-    }
-
-    for (const item of items) {
-      const label = `${this.menuService.getLocalizedName(item, lang)} — ${formatPrice(Number(item.base_price), lang)}`;
-      rows.push([Markup.button.callback(label, `i:add:${item.id}`)]);
-    }
-    rows.push([Markup.button.callback(t.backBtn, 'm:cats')]);
-    const kb = Markup.inlineKeyboard(rows);
-    if (edit) {
-      await this.safeEditOrReply(ctx, t.chooseItemTitle, kb);
-    } else {
-      await ctx.reply(t.chooseItemTitle, kb);
-    }
+    const title =
+      category === 'pizza'
+        ? TEXTS[lang].choosePizzaTitle
+        : TEXTS[lang].chooseItemTitle;
+    await ctx.reply(title, keyboard);
   }
 
-  // --- Pizza Photo Card & Customization ---
+  // --- Product Photo Cards ---
 
-  private async buildPizzaCardContent(
+  private async buildProductCardContent(
     product: ProductEntity,
     draft: DraftPizzaState,
     lang: Language,
   ) {
     const t = TEXTS[lang];
+    const isPizza = product.category === 'pizza';
+    const qty = draft.quantity || 1;
+    const name = this.menuService.getLocalizedName(product, lang);
+    const desc = this.menuService.getLocalizedDescription(product, lang);
+    const ing = this.menuService.getLocalizedIngredients(product, lang);
+
+    if (!isPizza) {
+      const unit = Number(product.base_price);
+      const total = unit * qty;
+      const caption =
+        `🍽 *${escapeMarkdown(name)}*\n\n` +
+        (desc ? `${escapeMarkdown(desc)}\n\n` : '') +
+        (ing ? `${t.ingredientsLabel}:\n${escapeMarkdown(ing)}\n\n` : '') +
+        `${t.priceLabel}: *${formatPrice(total, lang)}*`;
+
+      const kb = Markup.inlineKeyboard([
+        [
+          Markup.button.callback('➖', 'd:q:-'),
+          Markup.button.callback(`${qty}`, 'noop'),
+          Markup.button.callback('➕', 'd:q:+'),
+        ],
+        [
+          Markup.button.callback(
+            `${t.addToCartBtn} — ${formatPrice(total, lang)}`,
+            'd:add',
+          ),
+        ],
+      ]);
+      return { caption, keyboard: kb, crustId: undefined };
+    }
+
     const size: PizzaSize = draft.size || 'small';
     const crusts = await this.menuService.getByCategory('crust', true);
     const activeCrust =
@@ -1090,23 +1196,18 @@ export class TelegramService implements OnModuleInit, OnModuleDestroy {
       lang,
     );
 
-    const qty = draft.quantity || 1;
     const total = unitPrice * qty;
-    const name = this.menuService.getLocalizedName(product, lang);
-    const ing =
-      this.menuService.getLocalizedIngredients(product, lang) ||
-      this.menuService.getLocalizedDescription(product, lang);
     const crustName = activeCrust
       ? this.menuService.getLocalizedName(activeCrust, lang)
       : '-';
 
     const caption =
       `🍕 *${escapeMarkdown(name)} (${sizeLabel(size, lang)})*\n\n` +
+      (desc ? `${escapeMarkdown(desc)}\n\n` : '') +
       `${t.doughLabel}: *${escapeMarkdown(crustName)}*\n\n` +
       `${t.ingredientsLabel}:\n${escapeMarkdown(ing)}\n\n` +
       `${t.priceLabel}: *${formatPrice(total, lang)}*`;
 
-    // Size buttons
     const availableSizes: PizzaSize[] = [];
     if (product.price_small != null) availableSizes.push('small');
     if (product.price_medium != null) availableSizes.push('medium');
@@ -1124,7 +1225,6 @@ export class TelegramService implements OnModuleInit, OnModuleDestroy {
     const rows: ReturnType<typeof Markup.button.callback>[][] = [];
     if (sizeBtns.length > 0) rows.push(sizeBtns);
 
-    // Crust header + buttons
     if (crusts.length > 0) {
       rows.push([Markup.button.callback(t.doughHeader, 'noop')]);
       for (const c of crusts) {
@@ -1142,7 +1242,6 @@ export class TelegramService implements OnModuleInit, OnModuleDestroy {
       }
     }
 
-    // Toppings
     const toppings = await this.menuService.getByCategory('topping', true);
     if (toppings.length > 0) {
       rows.push([Markup.button.callback(t.ingredientsHeader, 'noop')]);
@@ -1163,47 +1262,42 @@ export class TelegramService implements OnModuleInit, OnModuleDestroy {
       }
     }
 
-    // Quantity
     rows.push([
       Markup.button.callback('➖', 'd:q:-'),
       Markup.button.callback(`${qty}`, 'noop'),
       Markup.button.callback('➕', 'd:q:+'),
     ]);
-
-    // Add to cart + Back
     rows.push([
       Markup.button.callback(
         `${t.addToCartBtn} — ${formatPrice(total, lang)}`,
         'd:add',
       ),
     ]);
-    rows.push([Markup.button.callback(t.backBtn, 'c:pizza')]);
 
     return { caption, keyboard: Markup.inlineKeyboard(rows), crustId };
   }
 
-  private async sendPizzaCard(
+  private async sendProductCard(
     ctx: Context,
     chatId: string,
     userId: string,
-    productId: string,
+    product: ProductEntity,
     lang: Language,
   ) {
-    const product = await this.menuService.findById(productId);
-    if (!product || !product.is_available) {
-      await ctx.reply(TEXTS[lang].noProducts);
-      return;
-    }
-
     const initialDraft: DraftPizzaState = {
       productId: product.id,
-      size: product.price_small != null ? 'small' : 'medium',
+      size:
+        product.category === 'pizza'
+          ? product.price_small != null
+            ? 'small'
+            : 'medium'
+          : undefined,
       extraCheese: false,
       toppingIds: [],
       quantity: 1,
     };
 
-    const { caption, keyboard, crustId } = await this.buildPizzaCardContent(
+    const { caption, keyboard, crustId } = await this.buildProductCardContent(
       product,
       initialDraft,
       lang,
@@ -1211,10 +1305,19 @@ export class TelegramService implements OnModuleInit, OnModuleDestroy {
     initialDraft.crustId = crustId;
     await this.customerService.saveDraft(chatId, userId, initialDraft);
 
+    const resolvedLocal =
+      product.image_url && !product.image_url.startsWith('http')
+        ? fs.existsSync(product.image_url)
+          ? product.image_url
+          : fs.existsSync(path.resolve(process.cwd(), product.image_url))
+            ? path.resolve(process.cwd(), product.image_url)
+            : null
+        : null;
+
     const photoSource = product.image_file_id
       ? product.image_file_id
-      : product.image_url && fs.existsSync(product.image_url)
-        ? Input.fromLocalFile(product.image_url)
+      : resolvedLocal
+        ? Input.fromLocalFile(resolvedLocal)
         : product.image_url && product.image_url.startsWith('http')
           ? product.image_url
           : null;
@@ -1232,7 +1335,9 @@ export class TelegramService implements OnModuleInit, OnModuleDestroy {
         }
         return;
       } catch (e) {
-        this.logger.warn(`Failed to send photo for ${product.code}: ${(e as Error).message}`);
+        this.logger.warn(
+          `Failed to send photo for ${product.code}: ${(e as Error).message}`,
+        );
       }
     }
 
@@ -1257,7 +1362,7 @@ export class TelegramService implements OnModuleInit, OnModuleDestroy {
     if (!product) return;
 
     await this.customerService.saveDraft(chatId, userId, draft);
-    const { caption, keyboard } = await this.buildPizzaCardContent(
+    const { caption, keyboard } = await this.buildProductCardContent(
       product,
       draft,
       lang,
@@ -1279,7 +1384,7 @@ export class TelegramService implements OnModuleInit, OnModuleDestroy {
       userId,
     );
     const draft = session.draft_item;
-    if (!draft?.productId || !draft.size) {
+    if (!draft?.productId) {
       await this.safeAnswerCb(ctx);
       return;
     }
@@ -1290,30 +1395,43 @@ export class TelegramService implements OnModuleInit, OnModuleDestroy {
       return;
     }
 
-    const { unitPrice, customizations } =
-      await this.menuService.calculatePizzaUnitPrice(
-        product,
-        draft.size,
-        draft.crustId,
-        Boolean(draft.extraCheese),
-        draft.toppingIds || [],
-        lang,
-      );
-
-    await this.cartService.addItem({
-      chatId,
-      userId,
-      productId: product.id,
-      productName: this.menuService.getLocalizedName(product, lang),
-      size: draft.size,
-      quantity: draft.quantity || 1,
-      unitPrice,
-      customizations,
-    });
+    if (product.category === 'pizza') {
+      const size = draft.size || 'small';
+      const { unitPrice, customizations } =
+        await this.menuService.calculatePizzaUnitPrice(
+          product,
+          size,
+          draft.crustId,
+          Boolean(draft.extraCheese),
+          draft.toppingIds || [],
+          lang,
+        );
+      await this.cartService.addItem({
+        chatId,
+        userId,
+        productId: product.id,
+        productName: this.menuService.getLocalizedName(product, lang),
+        size,
+        quantity: draft.quantity || 1,
+        unitPrice,
+        customizations,
+      });
+    } else {
+      await this.cartService.addItem({
+        chatId,
+        userId,
+        productId: product.id,
+        productName: this.menuService.getLocalizedName(product, lang),
+        size: null,
+        quantity: draft.quantity || 1,
+        unitPrice: Number(product.base_price),
+        customizations: {},
+      });
+    }
 
     await this.customerService.saveDraft(chatId, userId, null);
     await this.safeAnswerCb(ctx, TEXTS[lang].addedToCart);
-    await this.showCart(ctx, chatId, userId, lang, false);
+    await ctx.reply(TEXTS[lang].addedToCart);
   }
 
   // --- Cart & Checkout ---
@@ -1350,7 +1468,6 @@ export class TelegramService implements OnModuleInit, OnModuleDestroy {
     if (items.length === 0) {
       const kb = Markup.inlineKeyboard([
         [Markup.button.callback(t.continueShoppingBtn, 'm:cats')],
-        [Markup.button.callback(t.backBtn, 'm:home')],
       ]);
       if (edit) {
         await this.safeEditOrReply(ctx, t.cartEmpty, kb);
@@ -1465,7 +1582,6 @@ export class TelegramService implements OnModuleInit, OnModuleDestroy {
         return;
       }
 
-      // Check availability of all items before creating order
       for (const ci of items) {
         const prod = await this.menuService.findById(ci.product_id);
         if (!prod || !prod.is_available) {
@@ -1516,11 +1632,8 @@ export class TelegramService implements OnModuleInit, OnModuleDestroy {
       await this.cartService.clearCart(chatId, userId);
       await this.safeEditOrReply(ctx, t.orderConfirmed(order.order_number), {
         parse_mode: 'Markdown',
-        ...Markup.inlineKeyboard([
-          [Markup.button.callback(t.ordersBtn, 'm:orders')],
-          [Markup.button.callback(t.backBtn, 'm:home')],
-        ]),
       });
+      await this.showMainMenu(ctx, chatId, userId, lang);
 
       await this.notifyNewOrder(order);
     } finally {
@@ -1540,13 +1653,10 @@ export class TelegramService implements OnModuleInit, OnModuleDestroy {
     const t = TEXTS[lang];
     const orders = await this.orderService.getUserOrders(chatId, userId, 5);
     if (orders.length === 0) {
-      const kb = Markup.inlineKeyboard([
-        [Markup.button.callback(t.backBtn, 'm:home')],
-      ]);
       if (edit) {
-        await this.safeEditOrReply(ctx, t.noOrders, kb);
+        await this.safeEditOrReply(ctx, t.noOrders);
       } else {
-        await ctx.reply(t.noOrders, kb);
+        await ctx.reply(t.noOrders);
       }
       return;
     }
@@ -1577,10 +1687,10 @@ export class TelegramService implements OnModuleInit, OnModuleDestroy {
           `o:uc:${o.id}`,
         ),
       ]);
-    cancelButtons.push([Markup.button.callback(t.backBtn, 'm:home')]);
 
     const body = `${t.ordersTitle}\n\n${blocks.join('\n\n')}`;
-    const kb = Markup.inlineKeyboard(cancelButtons);
+    const kb =
+      cancelButtons.length > 0 ? Markup.inlineKeyboard(cancelButtons) : {};
 
     if (edit) {
       await this.safeEditOrReply(ctx, body, { parse_mode: 'Markdown', ...kb });
@@ -1640,7 +1750,6 @@ export class TelegramService implements OnModuleInit, OnModuleDestroy {
       [Markup.button.callback(t.editDeliveryBtn, 'pr:del')],
       [Markup.button.callback(t.changeLangBtn, 'pr:lang')],
       [Markup.button.callback(t.deleteMyDataBtn, 'pr:clr')],
-      [Markup.button.callback(t.backBtn, 'm:home')],
     ]);
 
     if (edit) {
@@ -1756,7 +1865,7 @@ export class TelegramService implements OnModuleInit, OnModuleDestroy {
     await ctx.reply(aiResult.reply);
 
     if (aiResult.intent === 'show_menu') {
-      await this.showCategories(ctx, lang, false);
+      await this.openCategoriesMenu(ctx, chatId, userId, lang);
     } else if (aiResult.intent === 'show_cart') {
       await this.showCart(ctx, chatId, userId, lang, false);
     } else if (aiResult.intent === 'review_order') {
@@ -1777,10 +1886,10 @@ export class TelegramService implements OnModuleInit, OnModuleDestroy {
 
     const msg =
       `👥 *Статистика PizzaUz*\n\n` +
-      `Общее количество уникальных пользователей: *${uStats.totalUsers}*\n` +
-      `Новые пользователи за сегодня: *${uStats.todayUsers}*\n` +
-      `Новые пользователи за неделю: *${uStats.weekUsers}*\n` +
+      `Всего зарегистрированных пользователей: *${uStats.totalUsers}*\n` +
       `Активные пользователи (24ч): *${uStats.activeUsers}*\n` +
+      `Новые пользователи за день: *${uStats.todayUsers}*\n` +
+      `Новые пользователи за неделю: *${uStats.weekUsers}*\n` +
       `Количество заказов (всего): *${totalOrders}*\n\n` +
       `📅 Заказов сегодня: *${daily.totalOrders}*\n` +
       `💰 Выручка сегодня: *${formatPrice(daily.totalRevenue, 'ru')}*`;
@@ -1797,7 +1906,13 @@ export class TelegramService implements OnModuleInit, OnModuleDestroy {
   }
 
   private async showAdminHome(ctx: Context, edit = false) {
-    const text = '🛠 *Панель администратора PizzaUz*\nВыберите раздел:';
+    const withoutPhoto = await this.menuService.getProductsWithoutPhoto();
+    const photoHint =
+      withoutPhoto.length > 0
+        ? `\n⚠️ Товаров без фото: *${withoutPhoto.length}*`
+        : '\n✅ У всех товаров загружены фото.';
+
+    const text = `🛠 *Панель администратора PizzaUz*${photoHint}\nВыберите раздел:`;
     const buttons: (
       | ReturnType<typeof Markup.button.callback>
       | ReturnType<typeof Markup.button.webApp>
@@ -1805,7 +1920,13 @@ export class TelegramService implements OnModuleInit, OnModuleDestroy {
       [Markup.button.callback('📋 Заказы', 'a:ords')],
       [Markup.button.callback('👥 Статистика (/stats)', 'a:st')],
       [Markup.button.callback('👤 Клиенты', 'a:cust')],
-      [Markup.button.callback('🍕 Товары и цены', 'a:mn')],
+      [Markup.button.callback('🍕 Товары, фото и цены', 'a:mn')],
+      [
+        Markup.button.callback(
+          `⚠️ Товары без фото (${withoutPhoto.length})`,
+          'a:noph',
+        ),
+      ],
       [Markup.button.callback('🏪 Филиалы', 'a:br')],
     ];
     if (config.WEBAPP_URL.startsWith('https://')) {
@@ -1837,6 +1958,31 @@ export class TelegramService implements OnModuleInit, OnModuleDestroy {
 
     if (data === 'a:st') {
       await this.showStatsMessage(ctx, true);
+      return;
+    }
+
+    if (data === 'a:noph') {
+      const missing = await this.menuService.getProductsWithoutPhoto();
+      if (missing.length === 0) {
+        await this.safeEditOrReply(
+          ctx,
+          '✅ У всех товаров уже есть фотографии!',
+          Markup.inlineKeyboard([[Markup.button.callback('⬅️ Назад', 'a:home')]]),
+        );
+        return;
+      }
+      const buttons = missing.map((p) => [
+        Markup.button.callback(
+          `🖼 Загрузить фото: [${p.category}] ${p.name_ru}`,
+          `a:ph:${p.id}`,
+        ),
+      ]);
+      buttons.push([Markup.button.callback('⬅️ Назад', 'a:home')]);
+      await this.safeEditOrReply(
+        ctx,
+        `⚠️ *Товары без фотографий (${missing.length}):*\nНажмите на товар, чтобы загрузить фото:`,
+        { parse_mode: 'Markdown', ...Markup.inlineKeyboard(buttons) },
+      );
       return;
     }
 
@@ -1943,7 +2089,9 @@ export class TelegramService implements OnModuleInit, OnModuleDestroy {
         userId,
         `admin_price:${prodId}`,
       );
-      await ctx.reply('💰 Введите новую базовую цену товара в сумах (например: 85000):');
+      await ctx.reply(
+        '💰 Введите новую базовую цену товара в сумах (например: 85000):',
+      );
       return;
     }
 

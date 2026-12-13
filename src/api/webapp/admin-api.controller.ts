@@ -2,25 +2,30 @@ import {
   BadRequestException,
   Body,
   Controller,
+  Delete,
   Get,
   Headers,
   NotFoundException,
   Param,
   Patch,
+  Post,
   UnauthorizedException,
 } from '@nestjs/common';
 import { config } from '../../config';
 import { ORDER_STATUSES, type OrderStatus } from '../../common/types';
 import { MenuService } from '../../modules/menu/menu.service';
 import { OrderService } from '../../modules/order/order.service';
+import { CustomerService } from '../../modules/customer/customer.service';
 import { TelegramService } from '../telegram/telegram.service';
 import { verifyTelegramInitData } from './telegram-auth';
+import { ProductEntity } from '../../core/entity/product.entity';
 
 @Controller('api/admin')
 export class AdminApiController {
   constructor(
     private readonly orderService: OrderService,
     private readonly menuService: MenuService,
+    private readonly customerService: CustomerService,
     private readonly telegramService: TelegramService,
   ) {}
 
@@ -56,7 +61,12 @@ export class AdminApiController {
     @Headers('x-admin-secret') adminSecret?: string,
   ) {
     this.authorizeAdmin(initData, adminSecret);
-    return this.orderService.getDailyStats();
+    const [daily, userStats, totalOrders] = await Promise.all([
+      this.orderService.getDailyStats(),
+      this.customerService.getUserStats(),
+      this.orderService.getTotalOrdersCount(),
+    ]);
+    return { ...daily, userStats, totalOrders };
   }
 
   @Patch('orders/:id/status')
@@ -99,5 +109,44 @@ export class AdminApiController {
       throw new NotFoundException('Product not found');
     }
     return updated;
+  }
+
+  @Post('menu')
+  async createProduct(
+    @Body() body: Partial<ProductEntity>,
+    @Headers('x-telegram-init-data') initData?: string,
+    @Headers('x-admin-secret') adminSecret?: string,
+  ) {
+    this.authorizeAdmin(initData, adminSecret);
+    return this.menuService.createProduct(body);
+  }
+
+  @Patch('menu/:id')
+  async updateProduct(
+    @Param('id') id: string,
+    @Body() body: Partial<ProductEntity>,
+    @Headers('x-telegram-init-data') initData?: string,
+    @Headers('x-admin-secret') adminSecret?: string,
+  ) {
+    this.authorizeAdmin(initData, adminSecret);
+    const updated = await this.menuService.updateProduct(id, body);
+    if (!updated) {
+      throw new NotFoundException('Product not found');
+    }
+    return updated;
+  }
+
+  @Delete('menu/:id')
+  async deleteProduct(
+    @Param('id') id: string,
+    @Headers('x-telegram-init-data') initData?: string,
+    @Headers('x-admin-secret') adminSecret?: string,
+  ) {
+    this.authorizeAdmin(initData, adminSecret);
+    const ok = await this.menuService.deleteProduct(id);
+    if (!ok) {
+      throw new NotFoundException('Product not found');
+    }
+    return { deleted: true };
   }
 }
