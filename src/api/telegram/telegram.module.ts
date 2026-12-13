@@ -9,11 +9,13 @@ import { OrderItemEntity } from '../../core/entity/order-item.entity';
 import { CartItemEntity } from '../../core/entity/cart-item.entity';
 import { CustomerProfileEntity } from '../../core/entity/customer-profile.entity';
 import { ConversationSessionEntity } from '../../core/entity/conversation-session.entity';
+import { BranchEntity } from '../../core/entity/branch.entity';
 import { MenuService } from '../../modules/menu/menu.service';
 import { CartService } from '../../modules/cart/cart.service';
 import { OrderService } from '../../modules/order/order.service';
 import { CustomerService } from '../../modules/customer/customer.service';
 import { AiService } from '../../modules/ai/ai.service';
+import { BranchService } from '../../modules/branch/branch.service';
 
 @Module({
   imports: [
@@ -24,6 +26,7 @@ import { AiService } from '../../modules/ai/ai.service';
       CartItemEntity,
       CustomerProfileEntity,
       ConversationSessionEntity,
+      BranchEntity,
     ]),
   ],
   controllers: [WebAppController, AdminApiController],
@@ -34,6 +37,7 @@ import { AiService } from '../../modules/ai/ai.service';
     OrderService,
     CustomerService,
     AiService,
+    BranchService,
   ],
 })
 export class TelegramModule {}

@@ -1,6 +1,14 @@
 export type Language = 'en' | 'ru' | 'uz';
 
-export type ProductCategory = 'pizza' | 'drink' | 'side' | 'topping' | 'crust';
+export type ProductCategory =
+  | 'pizza'
+  | 'snack'
+  | 'drink'
+  | 'dessert'
+  | 'promo'
+  | 'side'
+  | 'topping'
+  | 'crust';
 
 export type PizzaSize = 'small' | 'medium' | 'large';
 
@@ -42,6 +50,7 @@ export interface DraftPizzaState {
   extraCheese?: boolean;
   toppingIds?: string[];
   quantity?: number;
+  photoMessageId?: number;
 }
 
 export interface ConversationTurn {

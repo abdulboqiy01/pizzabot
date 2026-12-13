@@ -21,27 +21,27 @@ export const KEYBOARD_LABELS: Record<
 > = {
   en: {
     menu: '🍕 Menu',
-    cart: '🛒 My Cart',
+    cart: '🛒 Cart',
     orders: '📦 My Orders',
-    favorites: '⭐ Favorites',
+    favorites: '👤 My Profile',
     delivery: '📍 Delivery',
-    help: '❓ Help',
+    help: '📞 Contacts',
   },
   ru: {
     menu: '🍕 Меню',
     cart: '🛒 Корзина',
     orders: '📦 Мои заказы',
-    favorites: '⭐ Избранное',
+    favorites: '👤 Мой профиль',
     delivery: '📍 Доставка',
-    help: '❓ Помощь',
+    help: '📞 Контакты',
   },
   uz: {
     menu: '🍕 Menyu',
     cart: '🛒 Savatcha',
     orders: '📦 Buyurtmalarim',
-    favorites: '⭐ Sevimlilar',
+    favorites: '👤 Mening profilim',
     delivery: '📍 Yetkazib berish',
-    help: '❓ Yordam',
+    help: '📞 Kontaktlar',
   },
 };
 
@@ -63,9 +63,9 @@ export function matchKeyboardAction(
 
 export function sizeLabel(size: PizzaSize, lang: Language): string {
   const map: Record<Language, Record<PizzaSize, string>> = {
-    en: { small: 'Small', medium: 'Medium', large: 'Large' },
-    ru: { small: 'Маленькая', medium: 'Средняя', large: 'Большая' },
-    uz: { small: 'Kichik', medium: "O'rta", large: 'Katta' },
+    en: { small: 'S', medium: 'M', large: 'L' },
+    ru: { small: 'S', medium: 'M', large: 'L' },
+    uz: { small: 'S', medium: 'M', large: 'L' },
   };
   return map[lang][size];
 }
@@ -73,66 +73,99 @@ export function sizeLabel(size: PizzaSize, lang: Language): string {
 export function statusLabel(status: OrderStatus, lang: Language): string {
   const map: Record<Language, Record<OrderStatus, string>> = {
     en: {
-      Pending: '⏳ Pending',
-      Confirmed: '✅ Confirmed',
+      Pending: '🆕 New Order',
+      Confirmed: '✅ Accepted',
       Preparing: '👨‍🍳 Preparing',
-      Ready: '🍕 Ready',
+      Ready: '📦 Ready',
       'Out for Delivery': '🚗 Out for Delivery',
-      Delivered: '🎉 Delivered',
+      Delivered: '✅ Completed',
       Cancelled: '❌ Cancelled',
     },
     ru: {
-      Pending: '⏳ Ожидает',
-      Confirmed: '✅ Подтверждён',
+      Pending: '🆕 Новый заказ',
+      Confirmed: '✅ Принят',
       Preparing: '👨‍🍳 Готовится',
-      Ready: '🍕 Готов',
+      Ready: '📦 Заказ готов',
       'Out for Delivery': '🚗 В пути',
-      Delivered: '🎉 Доставлен',
+      Delivered: '✅ Завершён',
       Cancelled: '❌ Отменён',
     },
     uz: {
-      Pending: '⏳ Kutilmoqda',
-      Confirmed: '✅ Tasdiqlandi',
+      Pending: '🆕 Yangi buyurtma',
+      Confirmed: '✅ Qabul qilindi',
       Preparing: '👨‍🍳 Tayyorlanmoqda',
-      Ready: '🍕 Tayyor',
+      Ready: '📦 Buyurtma tayyor',
       'Out for Delivery': '🚗 Yo‘lda',
-      Delivered: '🎉 Yetkazildi',
+      Delivered: '✅ Yakunlandi',
       Cancelled: '❌ Bekor qilindi',
     },
   };
   return map[lang][status] ?? status;
 }
 
+export const MULTI_LANG_PROMPT =
+  'Tilni tanlang:\nВыберите язык:\nChoose the language:';
+
 export const TEXTS: Record<
   Language,
   {
-    welcome: string;
-    chooseLang: string;
     langUpdated: string;
-    help: string;
-    menuTitle: string;
-    tabPizzas: string;
-    tabDrinks: string;
-    tabSides: string;
+    askName: string;
+    invalidName: string;
+    askPhone: string;
+    shareContactBtn: string;
+    wrongContactOwner: string;
+    invalidPhone: string;
+    askDeliveryMethod: string;
+    deliveryBtn: string;
+    pickupBtn: string;
+    askLocation: string;
+    sendLocationBtn: string;
+    needLocationMsg: string;
+    locationSaved: string;
+    chooseBranch: string;
+    branchSelected: (branchName: string) => string;
+    mainMenuTitle: string;
+    menuBtn: string;
+    cartBtn: string;
+    ordersBtn: string;
+    profileBtn: string;
+    contactsBtn: string;
+    categoriesTitle: string;
+    catPizza: string;
+    catSnack: string;
+    catDrink: string;
+    catDessert: string;
+    catPromo: string;
+    choosePizzaTitle: string;
+    chooseItemTitle: string;
     noProducts: string;
-    chooseSize: string;
-    chooseCrust: string;
-    chooseToppings: string;
-    extraCheeseBtn: (active: boolean, price: number) => string;
-    chooseQty: string;
+    doughLabel: string;
+    doughHeader: string;
+    ingredientsHeader: string;
+    ingredientsLabel: string;
+    priceLabel: string;
     addToCartBtn: string;
     addedToCart: string;
-    cartEmpty: string;
     cartTitle: string;
-    total: string;
-    checkoutBtn: string;
+    cartEmpty: string;
+    continueShoppingBtn: string;
     clearCartBtn: string;
-    removeBtn: string;
-    addMoreBtn: string;
+    checkoutBtn: string;
+    total: string;
+    sizeWord: string;
+    qtyWord: string;
+    costWord: string;
     orderSummaryTitle: string;
+    nameWord: string;
+    phoneWord: string;
+    methodWord: string;
+    locationWord: string;
+    branchWord: string;
+    itemsWord: string;
     confirmOrderBtn: string;
     editOrderBtn: string;
-    cancelBtn: string;
+    cancelOrderActionBtn: string;
     orderConfirmed: (orderNumber: string) => string;
     orderCancelledAction: string;
     noOrders: string;
@@ -140,292 +173,300 @@ export const TEXTS: Record<
     cancelOrderBtn: string;
     orderCancelledByUser: (orderNumber: string) => string;
     cannotCancelOrder: string;
-    deliveryTitle: string;
-    deliveryDeliveryBtn: string;
-    deliveryPickupBtn: string;
-    setAddressBtn: string;
-    askAddress: string;
-    sendLocationBtn: string;
-    locationNotRecognized: string;
-    addressSaved: (addr: string) => string;
-    pickupSaved: string;
-    favoritesTitle: string;
-    noFavorites: string;
-    orderUsualBtn: string;
+    profileTitle: string;
+    telegramIdLabel: string;
+    usernameLabel: string;
+    languageLabel: string;
+    regDateLabel: string;
+    editNameBtn: string;
+    editPhoneBtn: string;
+    editDeliveryBtn: string;
+    changeLangBtn: string;
     deleteMyDataBtn: string;
     dataDeleted: string;
-    ingredientsLabel: string;
-    extraCheeseLabel: string;
-    crustLabel: string;
-    toppingsLabel: string;
-    deliveryTypeLabel: string;
-    deliveryAddressLabel: string;
+    nameUpdated: string;
+    phoneUpdated: string;
+    contactsText: string;
     deliveryWord: string;
     pickupWord: string;
     notSet: string;
     backBtn: string;
-    nextBtn: string;
     adminDenied: string;
     statusUpdatedNotify: (orderNumber: string, statusText: string) => string;
-    askFullName: string;
-    askPhone: string;
-    shareContactBtn: string;
-    invalidPhone: string;
-    profileSaved: (fullName: string, phone: string) => string;
+    help: string;
   }
 > = {
   en: {
-    welcome:
-      '🍕 Welcome to our AI Pizza Ordering Assistant!\n\nYou can order naturally by typing what you want (e.g. "I want a large Pepperoni with extra cheese") or use the buttons below.',
-    chooseLang: '🌐 Choose your language:',
     langUpdated: '✅ Language set to English.',
-    help:
-      '❓ *How to order:*\n' +
-      '• Tap *🍕 Menu* to browse pizzas, drinks & sides.\n' +
-      '• Or just write to me naturally, e.g. _"I want 2 large Margherita pizzas and a Cola"_.\n' +
-      '• Tap *🛒 My Cart* to review, edit, or confirm your order.\n' +
-      '• Tap *📦 My Orders* or send /order to track your orders.\n' +
-      '• Tap *⭐ Favorites* to reorder your usual or delete your saved data.\n' +
-      '• Use /lang to switch language (EN / RU / UZ).',
-    menuTitle: '🍕 *Our Menu*\nSelect a category or item:',
-    tabPizzas: '🍕 Pizzas',
-    tabDrinks: '🥤 Drinks',
-    tabSides: '🍟 Sides',
-    noProducts: 'No items available in this category right now.',
-    chooseSize: '📏 Choose pizza size:',
-    chooseCrust: '🥖 Choose crust type:',
-    chooseToppings: '🧀 Extra cheese & toppings (tap to toggle, then Next):',
-    extraCheeseBtn: (active, price) =>
-      `${active ? '✅' : '➕'} Extra Cheese (+${formatPrice(price, 'en')})`,
-    chooseQty: '🔢 Select quantity:',
+    askName: '🇬🇧 What is your name?',
+    invalidName: '⚠️ Please enter your name (at least 2 characters).',
+    askPhone: '🇬🇧 Please share your phone number.',
+    shareContactBtn: '📱 Share phone number',
+    wrongContactOwner: '⚠️ Please share your own Telegram contact using the button below.',
+    invalidPhone: '⚠️ Please tap the "📱 Share phone number" button below.',
+    askDeliveryMethod: '🇬🇧 Pick up your order yourself 🙋‍♂️ or choose delivery 🚙',
+    deliveryBtn: '🚙 Delivery',
+    pickupBtn: '🙋‍♂️ Pickup',
+    askLocation: '📍 Send your current location so we can deliver your order.',
+    sendLocationBtn: '📍 Send location',
+    needLocationMsg: '⚠️ Please tap the "📍 Send location" button below to share your location.',
+    locationSaved: '✅ Location successfully received!\n\n🚙 Delivery method: Delivery.',
+    chooseBranch: '🏪 Choose the branch where you want to pick up your order.',
+    branchSelected: (name) =>
+      `✅ You selected a branch!\n\n🏪 ${name}\n\nDelivery method: Pickup.`,
+    mainMenuTitle: '🍕 Welcome to PizzaUz!\n\nChoose a section:',
+    menuBtn: '🍕 Menu',
+    cartBtn: '🛒 Cart',
+    ordersBtn: '📦 My Orders',
+    profileBtn: '👤 My Profile',
+    contactsBtn: '📞 Contacts',
+    categoriesTitle: '🍕 *PizzaUz Menu*\nChoose a category:',
+    catPizza: '🍕 Pizzas',
+    catSnack: '🍟 Snacks',
+    catDrink: '🥤 Drinks',
+    catDessert: '🍰 Desserts',
+    catPromo: '🔥 Promos',
+    choosePizzaTitle: '🍕 Choose a pizza:',
+    chooseItemTitle: '🍽 Choose an item:',
+    noProducts: 'There are no items in this category yet.',
+    doughLabel: 'Dough type',
+    doughHeader: '⬇️ Dough type ⬇️',
+    ingredientsHeader: '⬇️ Choose toppings ⬇️',
+    ingredientsLabel: 'Ingredients',
+    priceLabel: 'Price',
     addToCartBtn: '🛒 Add to Cart',
-    addedToCart: '✅ Added to your cart!',
-    cartEmpty: '🛒 Your cart is empty. Tap *🍕 Menu* or tell me what pizza you would like!',
+    addedToCart: '✅ Added to cart!',
     cartTitle: '🛒 *Your Cart*',
-    total: 'Total',
-    checkoutBtn: '✅ Review & Confirm Order',
+    cartEmpty: '🛒 Your cart is empty.',
+    continueShoppingBtn: '➕ Continue Shopping',
     clearCartBtn: '🗑 Clear Cart',
-    removeBtn: '❌ Remove',
-    addMoreBtn: '➕ Add More',
-    orderSummaryTitle: '🍕 *YOUR ORDER*',
+    checkoutBtn: '✅ Place Order',
+    total: 'Total',
+    sizeWord: 'Size',
+    qtyWord: 'Quantity',
+    costWord: 'Price',
+    orderSummaryTitle: '📦 *Your order in PizzaUz*',
+    nameWord: 'Name',
+    phoneWord: 'Phone',
+    methodWord: 'Delivery method',
+    locationWord: 'Location',
+    branchWord: 'Branch',
+    itemsWord: 'Items',
     confirmOrderBtn: '✅ Confirm Order',
     editOrderBtn: '✏️ Edit Order',
-    cancelBtn: '❌ Cancel',
+    cancelOrderActionBtn: '❌ Cancel Order',
     orderConfirmed: (num) =>
-      `🎉 *Order ${num} placed!*\nStatus: ⏳ Pending\nWe will notify you when the restaurant updates your order. Track anytime with /order.`,
-    orderCancelledAction: '❌ Order confirmation cancelled. Your items are still in your cart.',
+      `🎉 *Order #${num} confirmed!*\nStatus: 🆕 New Order\nWe will notify you when the status changes.`,
+    orderCancelledAction: '❌ Order cancelled. Your items remain in the cart.',
     noOrders: '📦 You have no orders yet.',
-    ordersTitle: '📦 *Your Orders*',
+    ordersTitle: '📦 *My Orders*',
     cancelOrderBtn: '❌ Cancel Order',
-    orderCancelledByUser: (num) => `❌ Order ${num} has been cancelled.`,
-    cannotCancelOrder: '⚠️ Only Pending orders can be cancelled.',
-    deliveryTitle: '📍 *Delivery Preferences*',
-    deliveryDeliveryBtn: '🚗 Delivery',
-    deliveryPickupBtn: '🏪 Pickup',
-    setAddressBtn: '✏️ Set / Change Address',
-    askAddress: '📍 Type your delivery address or send your location:',
-    sendLocationBtn: '📍 Send location',
-    locationNotRecognized:
-      'I received your location, but could not determine the address. Please type your address.',
-    addressSaved: (addr) => `✅ Delivery address saved: ${addr}`,
-    pickupSaved: '✅ Delivery preference set to Pickup.',
-    favoritesTitle: '⭐ *Your Saved Preferences*',
-    noFavorites:
-      'You have no saved favorite pizza yet. Once you place an order, I will remember your preferences!',
-    orderUsualBtn: '🍕 Order My Usual',
-    deleteMyDataBtn: '🗑 Delete My Personal Data',
-    dataDeleted: '✅ All your saved personal preferences, address, and chat history have been deleted.',
-    ingredientsLabel: 'Ingredients',
-    extraCheeseLabel: 'Extra Cheese',
-    crustLabel: 'Crust',
-    toppingsLabel: 'Toppings',
-    deliveryTypeLabel: 'Method',
-    deliveryAddressLabel: 'Address',
+    orderCancelledByUser: (num) => `❌ Order #${num} has been cancelled.`,
+    cannotCancelOrder: '⚠️ Only new orders can be cancelled.',
+    profileTitle: '👤 *My Profile*',
+    telegramIdLabel: 'Telegram ID',
+    usernameLabel: 'Username',
+    languageLabel: 'Language',
+    regDateLabel: 'Registration date',
+    editNameBtn: '✏️ Change Name',
+    editPhoneBtn: '📱 Change Phone',
+    editDeliveryBtn: '🚙 Change Delivery / Pickup',
+    changeLangBtn: '🌐 Change Language',
+    deleteMyDataBtn: '🗑 Delete My Data',
+    dataDeleted: '✅ Your personal data has been deleted. Send /start to register again.',
+    nameUpdated: '✅ Name updated!',
+    phoneUpdated: '✅ Phone number updated!',
+    contactsText:
+      '📞 *PizzaUz Contacts*\n\n🍕 Online ordering 24/7 via this bot.\n🏪 Main Branch — open daily!\n💬 You can also type your order naturally to our AI assistant.',
     deliveryWord: 'Delivery',
     pickupWord: 'Pickup',
     notSet: 'Not set',
     backBtn: '⬅️ Back',
-    nextBtn: '➡️ Next',
-    adminDenied: '⛔ Access denied. This command is for restaurant administrators only.',
+    adminDenied: '⛔ Access denied. Administrators only.',
     statusUpdatedNotify: (num, st) =>
-      `🔔 *Order ${num} Update*\nNew status: ${st}`,
-    askFullName: '👤 Please enter your *First and Last Name*:',
-    askPhone:
-      '📱 Great! Now please enter your *phone number* or tap the button below to share your Telegram contact:',
-    shareContactBtn: '📱 Share Contact',
-    invalidPhone:
-      '⚠️ Please enter a valid phone number (e.g. +998901234567) or use the Share Contact button.',
-    profileSaved: (fullName, phone) =>
-      `✅ Thank you, *${fullName}*!\nYour phone (${phone}) is saved. You can now order pizza using the menu below or by typing naturally!`,
+      `🔔 *Order #${num} Update*\nNew status: ${st}`,
+    help: 'Use /start to open the main menu.',
   },
   ru: {
-    welcome:
-      '🍕 Добро пожаловать в наш AI-помощник для заказа пиццы!\n\nВы можете писать в свободной форме (например: «Хочу большую Пепперони с двойным сыром») или пользоваться кнопками ниже.',
-    chooseLang: '🌐 Выберите язык:',
     langUpdated: '✅ Язык переключён на русский.',
-    help:
-      '❓ *Как сделать заказ:*\n' +
-      '• Нажмите *🍕 Меню*, чтобы выбрать пиццу, напитки и закуски.\n' +
-      '• Или просто напишите: _«Хочу 2 большие Маргариты и Колу»_.\n' +
-      '• Нажмите *🛒 Корзина*, чтобы проверить или подтвердить заказ.\n' +
-      '• Нажмите *📦 Мои заказы* или отправьте /order для отслеживания.\n' +
-      '• В *⭐ Избранное* можно повторить любимый заказ или удалить личные данные.\n' +
-      '• Команда /lang — смена языка (EN / RU / UZ).',
-    menuTitle: '🍕 *Наше меню*\nВыберите категорию или блюдо:',
-    tabPizzas: '🍕 Пиццы',
-    tabDrinks: '🥤 Напитки',
-    tabSides: '🍟 Закуски',
-    noProducts: 'В этой категории сейчас нет доступных позиций.',
-    chooseSize: '📏 Выберите размер пиццы:',
-    chooseCrust: '🥖 Выберите тесто:',
-    chooseToppings: '🧀 Доп. сыр и начинки (нажмите для выбора, затем Далее):',
-    extraCheeseBtn: (active, price) =>
-      `${active ? '✅' : '➕'} Доп. сыр (+${formatPrice(price, 'ru')})`,
-    chooseQty: '🔢 Выберите количество:',
+    askName: '🇷🇺 Как вас зовут?',
+    invalidName: '⚠️ Пожалуйста, введите ваше имя (минимум 2 символа).',
+    askPhone: '🇷🇺 Пожалуйста, поделитесь своим номером телефона.',
+    shareContactBtn: '📱 Поделиться номером телефона',
+    wrongContactOwner: '⚠️ Пожалуйста, отправьте свой собственный контакт Telegram.',
+    invalidPhone: '⚠️ Пожалуйста, нажмите кнопку «📱 Поделиться номером телефона» ниже.',
+    askDeliveryMethod: '🇷🇺 Заберите свой заказ самостоятельно 🙋‍♂️ или выберите доставку 🚙',
+    deliveryBtn: '🚙 Доставка',
+    pickupBtn: '🙋‍♂️ Самовывоз',
+    askLocation: '📍 Отправьте свою текущую геопозицию, чтобы мы могли доставить вам заказ.',
+    sendLocationBtn: '📍 Отправить геопозицию',
+    needLocationMsg: '⚠️ Пожалуйста, нажмите кнопку «📍 Отправить геопозицию» ниже.',
+    locationSaved: '✅ Геопозиция успешно получена!\n\n🚙 Способ получения: Доставка.',
+    chooseBranch: '🏪 Выберите филиал, в котором хотите забрать заказ.',
+    branchSelected: (name) =>
+      `✅ Вы выбрали филиал!\n\n🏪 ${name}\n\nСпособ получения: Самовывоз.`,
+    mainMenuTitle: '🍕 Добро пожаловать в PizzaUz!\n\nВыберите нужный раздел:',
+    menuBtn: '🍕 Меню',
+    cartBtn: '🛒 Корзина',
+    ordersBtn: '📦 Мои заказы',
+    profileBtn: '👤 Мой профиль',
+    contactsBtn: '📞 Контакты',
+    categoriesTitle: '🍕 *Меню PizzaUz*\nВыберите категорию:',
+    catPizza: '🍕 Пиццы',
+    catSnack: '🍟 Закуски',
+    catDrink: '🥤 Напитки',
+    catDessert: '🍰 Десерты',
+    catPromo: '🔥 Акции',
+    choosePizzaTitle: '🍕 Выберите пиццу:',
+    chooseItemTitle: '🍽 Выберите товар:',
+    noProducts: 'В этой категории пока нет товаров.',
+    doughLabel: 'Тип теста',
+    doughHeader: '⬇️ Тип теста ⬇️',
+    ingredientsHeader: '⬇️ Выберите ингредиенты ⬇️',
+    ingredientsLabel: 'Состав',
+    priceLabel: 'Цена',
     addToCartBtn: '🛒 Добавить в корзину',
     addedToCart: '✅ Добавлено в корзину!',
-    cartEmpty: '🛒 Ваша корзина пуста. Нажмите *🍕 Меню* или напишите, какую пиццу вы хотите!',
     cartTitle: '🛒 *Ваша корзина*',
-    total: 'Итого',
-    checkoutBtn: '✅ Оформить заказ',
+    cartEmpty: '🛒 Ваша корзина пуста.',
+    continueShoppingBtn: '➕ Продолжить покупки',
     clearCartBtn: '🗑 Очистить корзину',
-    removeBtn: '❌ Удалить',
-    addMoreBtn: '➕ Добавить ещё',
-    orderSummaryTitle: '🍕 *ВАШ ЗАКАЗ*',
+    checkoutBtn: '✅ Оформить заказ',
+    total: 'Итого',
+    sizeWord: 'Размер',
+    qtyWord: 'Количество',
+    costWord: 'Стоимость',
+    orderSummaryTitle: '📦 *Ваш заказ в PizzaUz*',
+    nameWord: 'Имя',
+    phoneWord: 'Телефон',
+    methodWord: 'Способ получения',
+    locationWord: 'Геопозиция',
+    branchWord: 'Филиал',
+    itemsWord: 'Товары',
     confirmOrderBtn: '✅ Подтвердить заказ',
     editOrderBtn: '✏️ Изменить заказ',
-    cancelBtn: '❌ Отмена',
+    cancelOrderActionBtn: '❌ Отменить заказ',
     orderConfirmed: (num) =>
-      `🎉 *Заказ ${num} оформлен!*\nСтатус: ⏳ Ожидает\nМы сообщим вам при изменении статуса. Проверить статус: /order.`,
-    orderCancelledAction: '❌ Подтверждение отменено. Товары остались в корзине.',
+      `🎉 *Заказ #${num} оформлен!*\nСтатус: 🆕 Новый заказ\nМы сообщим вам при изменении статуса.`,
+    orderCancelledAction: '❌ Оформление отменено. Товары остались в корзине.',
     noOrders: '📦 У вас пока нет заказов.',
-    ordersTitle: '📦 *Ваши заказы*',
+    ordersTitle: '📦 *Мои заказы*',
     cancelOrderBtn: '❌ Отменить заказ',
-    orderCancelledByUser: (num) => `❌ Заказ ${num} отменён.`,
-    cannotCancelOrder: '⚠️ Можно отменить только заказ в статусе «Ожидает».',
-    deliveryTitle: '📍 *Настройки доставки*',
-    deliveryDeliveryBtn: '🚗 Доставка',
-    deliveryPickupBtn: '🏪 Самовывоз',
-    setAddressBtn: '✏️ Указать / изменить адрес',
-    askAddress: '📍 Напишите адрес доставки или отправьте геопозицию:',
-    sendLocationBtn: '📍 Отправить геопозицию',
-    locationNotRecognized:
-      'Я получил геопозицию, но не смог определить адрес. Отправьте адрес текстом.',
-    addressSaved: (addr) => `✅ Адрес доставки сохранён: ${addr}`,
-    pickupSaved: '✅ Выбран самовывоз.',
-    favoritesTitle: '⭐ *Ваши предпочтения*',
-    noFavorites:
-      'У вас пока нет сохранённой любимой пиццы. После первого заказа я запомню ваши предпочтения!',
-    orderUsualBtn: '🍕 Заказать как обычно',
+    orderCancelledByUser: (num) => `❌ Заказ #${num} отменён.`,
+    cannotCancelOrder: '⚠️ Можно отменить только новый заказ.',
+    profileTitle: '👤 *Мой профиль*',
+    telegramIdLabel: 'Telegram ID',
+    usernameLabel: 'Username',
+    languageLabel: 'Язык',
+    regDateLabel: 'Дата регистрации',
+    editNameBtn: '✏️ Изменить имя',
+    editPhoneBtn: '📱 Изменить телефон',
+    editDeliveryBtn: '🚙 Изменить доставку / самовывоз',
+    changeLangBtn: '🌐 Сменить язык',
     deleteMyDataBtn: '🗑 Удалить мои данные',
-    dataDeleted: '✅ Все ваши сохранённые предпочтения, адрес и история переписки удалены.',
-    ingredientsLabel: 'Состав',
-    extraCheeseLabel: 'Доп. сыр',
-    crustLabel: 'Тесто',
-    toppingsLabel: 'Добавки',
-    deliveryTypeLabel: 'Способ',
-    deliveryAddressLabel: 'Адрес',
+    dataDeleted: '✅ Ваши данные удалены. Нажмите /start для новой регистрации.',
+    nameUpdated: '✅ Имя обновлено!',
+    phoneUpdated: '✅ Номер телефона обновлён!',
+    contactsText:
+      '📞 *Контакты PizzaUz*\n\n🍕 Онлайн-заказ 24/7 прямо в этом боте.\n🏪 Главный филиал — ждём вас каждый день!\n💬 Также вы можете написать заказ обычным текстом AI-помощнику.',
     deliveryWord: 'Доставка',
     pickupWord: 'Самовывоз',
-    notSet: 'Не указан',
+    notSet: 'Не указано',
     backBtn: '⬅️ Назад',
-    nextBtn: '➡️ Далее',
     adminDenied: '⛔ Доступ запрещён. Команда только для администраторов.',
     statusUpdatedNotify: (num, st) =>
-      `🔔 *Обновление заказа ${num}*\nНовый статус: ${st}`,
-    askFullName: '👤 Пожалуйста, введите ваши *Имя и Фамилию*:',
-    askPhone:
-      '📱 Отлично! Теперь введите ваш *номер телефона* или нажмите кнопку ниже, чтобы поделиться контактом Telegram:',
-    shareContactBtn: '📱 Поделиться контактом',
-    invalidPhone:
-      '⚠️ Пожалуйста, введите корректный номер телефона (например, +998901234567) или нажмите кнопку «Поделиться контактом».',
-    profileSaved: (fullName, phone) =>
-      `✅ Спасибо, *${fullName}*!\nВаш номер (${phone}) сохранён. Теперь вы можете заказать пиццу через меню ниже или просто написав мне!`,
+      `🔔 *Обновление заказа #${num}*\nНовый статус: ${st}`,
+    help: 'Нажмите /start для перехода в главное меню.',
   },
   uz: {
-    welcome:
-      '🍕 AI Pitsa buyurtma yordamchisiga xush kelibsiz!\n\nTabiiy tilda yozishingiz mumkin (masalan: "Katta Pepperoni va qo‘shimcha pishloq xohlayman") yoki quyidagi tugmalardan foydalaning.',
-    chooseLang: '🌐 Tilni tanlang:',
     langUpdated: '✅ Til o‘zbek tiliga o‘zgartirildi.',
-    help:
-      '❓ *Buyurtma berish tartibi:*\n' +
-      '• Pitsa, ichimlik va gazaklarni ko‘rish uchun *🍕 Menyu* tugmasini bosing.\n' +
-      '• Yoki shunchaki yozing: _"2 ta katta Margarita va Kola buyurtma qilmoqchiman"_.\n' +
-      '• Buyurtmani ko‘rish va tasdiqlash uchun *🛒 Savatcha* tugmasini bosing.\n' +
-      '• Holatni bilish uchun *📦 Buyurtmalarim* yoki /order buyrug‘idan foydalaning.\n' +
-      '• *⭐ Sevimlilar* bo‘limida odatiy buyurtmani qaytarish yoki ma’lumotlarni o‘chirish mumkin.\n' +
-      '• Tilni almashtirish: /lang (EN / RU / UZ).',
-    menuTitle: '🍕 *Menyumiz*\nBo‘lim yoki mahsulotni tanlang:',
-    tabPizzas: '🍕 Pitsalar',
-    tabDrinks: '🥤 Ichimliklar',
-    tabSides: '🍟 Gazaklar',
-    noProducts: 'Hozircha bu bo‘limda mahsulot yo‘q.',
-    chooseSize: '📏 Pitsa o‘lchamini tanlang:',
-    chooseCrust: '🥖 Xamir turini tanlang:',
-    chooseToppings: '🧀 Qo‘shimcha pishloq va masalliqlar (tanlang, so‘ng Keyingi):',
-    extraCheeseBtn: (active, price) =>
-      `${active ? '✅' : '➕'} Qo‘shimcha pishloq (+${formatPrice(price, 'uz')})`,
-    chooseQty: '🔢 Miqdorini tanlang:',
+    askName: '🇺🇿 Ismingiz nima?',
+    invalidName: '⚠️ Iltimos, ismingizni kiriting (kamida 2 ta belgi).',
+    askPhone: '🇺🇿 Iltimos, telefon raqamingizni yuboring.',
+    shareContactBtn: '📱 Telefon raqamni yuborish',
+    wrongContactOwner: '⚠️ Iltimos, o‘zingizning Telegram kontaktingizni yuboring.',
+    invalidPhone: '⚠️ Iltimos, quyidagi «📱 Telefon raqamni yuborish» tugmasini bosing.',
+    askDeliveryMethod: '🇺🇿 Buyurtmangizni o‘zingiz olib keting 🙋‍♂️ yoki yetkazib berishni tanlang 🚙',
+    deliveryBtn: '🚙 Yetkazib berish',
+    pickupBtn: '🙋‍♂️ Olib ketish',
+    askLocation: '📍 Buyurtmani yetkazib berishimiz uchun joriy joylashuvingizni yuboring.',
+    sendLocationBtn: '📍 Joylashuvni yuborish',
+    needLocationMsg: '⚠️ Iltimos, quyidagi «📍 Joylashuvni yuborish» tugmasini bosing.',
+    locationSaved: '✅ Joylashuv muvaffaqiyatli qabul qilindi!\n\n🚙 Olish usuli: Yetkazib berish.',
+    chooseBranch: '🏪 Buyurtmani olib ketmoqchi bo‘lgan filialni tanlang.',
+    branchSelected: (name) =>
+      `✅ Filial tanlandi!\n\n🏪 ${name}\n\nOlish usuli: Olib ketish.`,
+    mainMenuTitle: '🍕 PizzaUz’ga xush kelibsiz!\n\nKerakli bo‘limni tanlang:',
+    menuBtn: '🍕 Menyu',
+    cartBtn: '🛒 Savatcha',
+    ordersBtn: '📦 Buyurtmalarim',
+    profileBtn: '👤 Mening profilim',
+    contactsBtn: '📞 Kontaktlar',
+    categoriesTitle: '🍕 *PizzaUz Menyusi*\nBo‘limni tanlang:',
+    catPizza: '🍕 Pitsalar',
+    catSnack: '🍟 Gazaklar',
+    catDrink: '🥤 Ichimliklar',
+    catDessert: '🍰 Desertlar',
+    catPromo: '🔥 Aksiyalar',
+    choosePizzaTitle: '🍕 Pitsani tanlang:',
+    chooseItemTitle: '🍽 Mahsulotni tanlang:',
+    noProducts: 'Bu bo‘limda hozircha mahsulotlar yo‘q.',
+    doughLabel: 'Xamir turi',
+    doughHeader: '⬇️ Xamir turi ⬇️',
+    ingredientsHeader: '⬇️ Masalliqlarni tanlang ⬇️',
+    ingredientsLabel: 'Tarkibi',
+    priceLabel: 'Narxi',
     addToCartBtn: '🛒 Savatchaga qo‘shish',
     addedToCart: '✅ Savatchaga qo‘shildi!',
-    cartEmpty: '🛒 Savatchangiz bo‘sh. *🍕 Menyu* ni bosing yoki qaysi pitsani xohlashingizni yozing!',
     cartTitle: '🛒 *Savatchangiz*',
-    total: 'Jami',
-    checkoutBtn: '✅ Buyurtmani tasdiqlash',
+    cartEmpty: '🛒 Savatchangiz bo‘sh.',
+    continueShoppingBtn: '➕ Xaridni davom ettirish',
     clearCartBtn: '🗑 Savatchani tozalash',
-    removeBtn: '❌ O‘chirish',
-    addMoreBtn: '➕ Yana qo‘shish',
-    orderSummaryTitle: '🍕 *SIZNING BUYURTMANGIZ*',
+    checkoutBtn: '✅ Buyurtma berish',
+    total: 'Jami',
+    sizeWord: 'O‘lcham',
+    qtyWord: 'Miqdor',
+    costWord: 'Narxi',
+    orderSummaryTitle: '📦 *PizzaUz’dagi buyurtmangiz*',
+    nameWord: 'Ism',
+    phoneWord: 'Telefon',
+    methodWord: 'Olish usuli',
+    locationWord: 'Joylashuv',
+    branchWord: 'Filial',
+    itemsWord: 'Mahsulotlar',
     confirmOrderBtn: '✅ Buyurtmani tasdiqlash',
     editOrderBtn: '✏️ Tahrirlash',
-    cancelBtn: '❌ Bekor qilish',
+    cancelOrderActionBtn: '❌ Bekor qilish',
     orderConfirmed: (num) =>
-      `🎉 *${num} buyurtma qabul qilindi!*\nHolat: ⏳ Kutilmoqda\nRestoran holatni yangilaganda xabar beramiz. Tekshirish: /order.`,
-    orderCancelledAction: '❌ Tasdiqlash bekor qilindi. Mahsulotlar savatchada saqlandi.',
+      `🎉 *#${num} buyurtma qabul qilindi!*\nHolat: 🆕 Yangi buyurtma\nHolat o‘zgarganda sizga xabar beramiz.`,
+    orderCancelledAction: '❌ Buyurtma bekor qilindi. Mahsulotlar savatchada qoldi.',
     noOrders: '📦 Sizda hali buyurtmalar yo‘q.',
-    ordersTitle: '📦 *Buyurtmalaringiz*',
+    ordersTitle: '📦 *Buyurtmalarim*',
     cancelOrderBtn: '❌ Buyurtmani bekor qilish',
-    orderCancelledByUser: (num) => `❌ ${num} buyurtma bekor qilindi.`,
-    cannotCancelOrder: '⚠️ Faqat "Kutilmoqda" holatidagi buyurtmani bekor qilish mumkin.',
-    deliveryTitle: '📍 *Yetkazib berish sozlamalari*',
-    deliveryDeliveryBtn: '🚗 Yetkazib berish',
-    deliveryPickupBtn: '🏪 Olib ketish',
-    setAddressBtn: '✏️ Manzilni kiritish / o‘zgartirish',
-    askAddress:
-      '📍 Yetkazib berish manzilini yozing yoki geolokatsiyangizni yuboring:',
-    sendLocationBtn: '📍 Geolokatsiya yuborish',
-    locationNotRecognized:
-      'Geolokatsiya qabul qilindi, lekin manzilni aniqlab bo‘lmadi. Manzilni matn bilan yuboring.',
-    addressSaved: (addr) => `✅ Yetkazib berish manzili saqlandi: ${addr}`,
-    pickupSaved: '✅ Olib ketish tanlandi.',
-    favoritesTitle: '⭐ *Saqlangan afzalliklaringiz*',
-    noFavorites:
-      'Hali sevimli pitsangiz saqlanmagan. Buyurtma berganingizdan so‘ng afzalliklaringizni eslab qolaman!',
-    orderUsualBtn: '🍕 Odatiy buyurtmani berish',
-    deleteMyDataBtn: '🗑 Shaxsiy ma’lumotlarimni o‘chirish',
-    dataDeleted: '✅ Barcha saqlangan afzalliklaringiz, manzil va suhbat tarixi o‘chirildi.',
-    ingredientsLabel: 'Tarkibi',
-    extraCheeseLabel: 'Qo‘shimcha pishloq',
-    crustLabel: 'Xamir',
-    toppingsLabel: 'Qo‘shimchalar',
-    deliveryTypeLabel: 'Usul',
-    deliveryAddressLabel: 'Manzil',
+    orderCancelledByUser: (num) => `❌ #${num} buyurtma bekor qilindi.`,
+    cannotCancelOrder: '⚠️ Faqat yangi buyurtmani bekor qilish mumkin.',
+    profileTitle: '👤 *Mening profilim*',
+    telegramIdLabel: 'Telegram ID',
+    usernameLabel: 'Username',
+    languageLabel: 'Til',
+    regDateLabel: 'Ro‘yxatdan o‘tgan sana',
+    editNameBtn: '✏️ Ismni o‘zgartirish',
+    editPhoneBtn: '📱 Raqamni o‘zgartirish',
+    editDeliveryBtn: '🚙 Yetkazib berish / Olib ketish',
+    changeLangBtn: '🌐 Tilni o‘zgartirish',
+    deleteMyDataBtn: '🗑 Ma’lumotlarni o‘chirish',
+    dataDeleted: '✅ Ma’lumotlaringiz o‘chirildi. Qayta ro‘yxatdan o‘tish uchun /start bosing.',
+    nameUpdated: '✅ Ism yangilandi!',
+    phoneUpdated: '✅ Telefon raqami yangilandi!',
+    contactsText:
+      '📞 *PizzaUz Kontaktlari*\n\n🍕 Ushbu bot orqali 24/7 onlayn buyurtma.\n🏪 Asosiy filial — har kuni xizmatingizdamiz!\n💬 Shuningdek, AI-yordamchiga oddiy matn bilan ham buyurtma berishingiz mumkin.',
     deliveryWord: 'Yetkazib berish',
     pickupWord: 'Olib ketish',
     notSet: 'Ko‘rsatilmagan',
     backBtn: '⬅️ Orqaga',
-    nextBtn: '➡️ Keyingi',
-    adminDenied: '⛔ Ruxsat yo‘q. Bu buyruq faqat administratorlar uchun.',
+    adminDenied: '⛔ Ruxsat yo‘q. Faqat administratorlar uchun.',
     statusUpdatedNotify: (num, st) =>
-      `🔔 *${num} buyurtma yangilandi*\nYangi holat: ${st}`,
-    askFullName: '👤 Iltimos, *Ism va Familiyangizni* kiriting:',
-    askPhone:
-      '📱 Ajoyib! Endi *telefon raqamingizni* yozing yoki Telegram kontaktingizni ulashish uchun quyidagi tugmani bosing:',
-    shareContactBtn: '📱 Kontaktni ulashish',
-    invalidPhone:
-      '⚠️ Iltimos, to‘g‘ri telefon raqamini kiriting (masalan, +998901234567) yoki «Kontaktni ulashish» tugmasini bosing.',
-    profileSaved: (fullName, phone) =>
-      `✅ Rahmat, *${fullName}*!\nRaqamingiz (${phone}) saqlandi. Endi menyu orqali yoki tabiiy tilda yozib pitsa buyurtma qilishingiz mumkin!`,
+      `🔔 *#${num} buyurtma yangilandi*\nYangi holat: ${st}`,
+    help: 'Asosiy menyu uchun /start bosing.',
   },
 };
-

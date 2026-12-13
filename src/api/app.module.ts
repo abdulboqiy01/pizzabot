@@ -10,6 +10,7 @@ import { OrderItemEntity } from '../core/entity/order-item.entity';
 import { CartItemEntity } from '../core/entity/cart-item.entity';
 import { CustomerProfileEntity } from '../core/entity/customer-profile.entity';
 import { ConversationSessionEntity } from '../core/entity/conversation-session.entity';
+import { BranchEntity } from '../core/entity/branch.entity';
 
 @Module({
   imports: [
@@ -26,6 +27,7 @@ import { ConversationSessionEntity } from '../core/entity/conversation-session.e
         CartItemEntity,
         CustomerProfileEntity,
         ConversationSessionEntity,
+        BranchEntity,
       ],
       synchronize: true,
     }),

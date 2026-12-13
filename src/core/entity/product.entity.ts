@@ -76,6 +76,12 @@ export class ProductEntity extends BaseEntity {
   @Column({ default: true })
   is_available: boolean;
 
+  @Column({ type: 'text', nullable: true })
+  image_file_id: string | null;
+
+  @Column({ type: 'text', nullable: true })
+  image_url: string | null;
+
   @Column({ type: 'int', default: 0 })
   sort_order: number;
 }

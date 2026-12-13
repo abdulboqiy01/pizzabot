@@ -1,6 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Repository } from 'typeorm';
+import { MoreThanOrEqual, Repository } from 'typeorm';
 import { CustomerProfileEntity } from '../../core/entity/customer-profile.entity';
 import { ConversationSessionEntity } from '../../core/entity/conversation-session.entity';
 import {
@@ -25,6 +25,7 @@ export class CustomerService {
     chatId: string,
     userId: string,
     defaultLang: Language = 'en',
+    username?: string,
   ): Promise<CustomerProfileEntity> {
     let profile = await this.profileRepo.findOne({
       where: { chat_id: chatId, user_id: userId },
@@ -34,9 +35,30 @@ export class CustomerService {
         chat_id: chatId,
         user_id: userId,
         language: defaultLang,
+        language_selected: false,
+        username: username || null,
+        registration_completed: false,
+        last_activity: new Date(),
         favorite_toppings: [],
       });
       profile = await this.profileRepo.save(profile);
+    } else {
+      let dirty = false;
+      if (username && profile.username !== username) {
+        profile.username = username;
+        dirty = true;
+      }
+      const now = new Date();
+      if (
+        !profile.last_activity ||
+        now.getTime() - new Date(profile.last_activity).getTime() > 60_000
+      ) {
+        profile.last_activity = now;
+        dirty = true;
+      }
+      if (dirty) {
+        profile = await this.profileRepo.save(profile);
+      }
     }
     return profile;
   }
@@ -48,7 +70,82 @@ export class CustomerService {
   ): Promise<CustomerProfileEntity> {
     const profile = await this.getOrCreateProfile(chatId, userId, language);
     profile.language = language;
+    profile.language_selected = true;
     return this.profileRepo.save(profile);
+  }
+
+  async setLocation(
+    chatId: string,
+    userId: string,
+    latitude: number,
+    longitude: number,
+  ): Promise<CustomerProfileEntity> {
+    const profile = await this.getOrCreateProfile(chatId, userId);
+    profile.delivery_type = 'delivery';
+    profile.latitude = latitude;
+    profile.longitude = longitude;
+    profile.branch_id = null;
+    profile.delivery_address = `${latitude.toFixed(5)}, ${longitude.toFixed(5)}`;
+    return this.profileRepo.save(profile);
+  }
+
+  async setBranch(
+    chatId: string,
+    userId: string,
+    branchId: string,
+  ): Promise<CustomerProfileEntity> {
+    const profile = await this.getOrCreateProfile(chatId, userId);
+    profile.delivery_type = 'pickup';
+    profile.branch_id = branchId;
+    return this.profileRepo.save(profile);
+  }
+
+  async setRegistrationCompleted(
+    chatId: string,
+    userId: string,
+    completed = true,
+  ): Promise<CustomerProfileEntity> {
+    const profile = await this.getOrCreateProfile(chatId, userId);
+    profile.registration_completed = completed;
+    return this.profileRepo.save(profile);
+  }
+
+  async getUserStats(): Promise<{
+    totalUsers: number;
+    todayUsers: number;
+    weekUsers: number;
+    activeUsers: number;
+  }> {
+    const startOfDay = new Date();
+    startOfDay.setHours(0, 0, 0, 0);
+
+    const startOfWeek = new Date();
+    startOfWeek.setDate(startOfWeek.getDate() - 7);
+    startOfWeek.setHours(0, 0, 0, 0);
+
+    const activeSince = new Date(Date.now() - 24 * 60 * 60 * 1000);
+
+    const [totalUsers, todayUsers, weekUsers, activeUsers] = await Promise.all([
+      this.profileRepo.count(),
+      this.profileRepo.count({
+        where: { created_at: MoreThanOrEqual(startOfDay) },
+      }),
+      this.profileRepo.count({
+        where: { created_at: MoreThanOrEqual(startOfWeek) },
+      }),
+      this.profileRepo.count({
+        where: { last_activity: MoreThanOrEqual(activeSince) },
+      }),
+    ]);
+
+    return { totalUsers, todayUsers, weekUsers, activeUsers };
+  }
+
+  async getRecentCustomers(limit = 15): Promise<CustomerProfileEntity[]> {
+    return this.profileRepo.find({
+      order: { created_at: 'DESC' },
+      take: limit,
+    });
   }
 
   async setFullName(

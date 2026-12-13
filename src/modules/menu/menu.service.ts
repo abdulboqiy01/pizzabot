@@ -1,6 +1,6 @@
 import { Injectable, OnModuleInit } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { FindOptionsWhere, Repository } from 'typeorm';
+import { FindOptionsWhere, In, Repository } from 'typeorm';
 import { ProductEntity } from '../../core/entity/product.entity';
 import {
   ItemCustomizations,
@@ -25,8 +25,6 @@ export class MenuService implements OnModuleInit {
     const needsMigration =
       existing.length > 0 &&
       existing.some((p) => p.code === 'pepperoni' && Number(p.base_price) < 1000);
-
-    if (existing.length > 0 && !needsMigration) return;
 
     const seeds: Partial<ProductEntity>[] = [
       // Pizzas (prices in UZS / сум)
@@ -120,6 +118,42 @@ export class MenuService implements OnModuleInit {
         price_large: 120000,
         sort_order: 5,
       },
+      {
+        code: 'double-pepperoni',
+        category: 'pizza',
+        name_en: 'Double Pepperoni',
+        name_ru: 'Двойная пепперони',
+        name_uz: 'Ikki hissa pepperoni',
+        description_en: 'Twice as much pepperoni as the classic pizza.',
+        description_ru: 'В два раза больше пепперони, чем в классической пицце.',
+        description_uz: 'Klassik pitsaga qaraganda ikki baravar ko‘p pepperoni.',
+        ingredients_en: 'Tomato sauce, mozzarella, double pepperoni, oregano',
+        ingredients_ru: 'Томатный соус, моцарелла, двойная пепперони, орегано',
+        ingredients_uz: 'Pomidor sousi, motsarella, ikki hissa pepperoni, oregano',
+        base_price: 89000,
+        price_small: 69000,
+        price_medium: 89000,
+        price_large: 109000,
+        sort_order: 6,
+      },
+      {
+        code: 'hawaiian',
+        category: 'pizza',
+        name_en: 'Hawaiian',
+        name_ru: 'Гавайская',
+        name_uz: 'Gavayi',
+        description_en: 'Juicy chicken, sweet pineapple, and mozzarella.',
+        description_ru: 'Сочная курица, ананас и моцарелла.',
+        description_uz: 'Shirali tovuq go‘shti, ananas va motsarella.',
+        ingredients_en: 'Tomato sauce, mozzarella, chicken, pineapple',
+        ingredients_ru: 'Томатный соус, моцарелла, курица, ананас',
+        ingredients_uz: 'Pomidor sousi, motsarella, tovuq, ananas',
+        base_price: 85000,
+        price_small: 65000,
+        price_medium: 85000,
+        price_large: 105000,
+        sort_order: 7,
+      },
 
       // Crusts
       {
@@ -190,11 +224,20 @@ export class MenuService implements OnModuleInit {
       {
         code: 'extra-pepperoni',
         category: 'topping',
-        name_en: 'Extra Pepperoni',
-        name_ru: 'Доп. пепперони',
-        name_uz: 'Qo‘shimcha pepperoni',
+        name_en: 'Pepperoni',
+        name_ru: 'Пепперони',
+        name_uz: 'Pepperoni',
         base_price: 15000,
         sort_order: 5,
+      },
+      {
+        code: 'chicken',
+        category: 'topping',
+        name_en: 'Chicken',
+        name_ru: 'Курица',
+        name_uz: 'Tovuq go‘shti',
+        base_price: 15000,
+        sort_order: 6,
       },
 
       // Drinks
@@ -283,7 +326,21 @@ export class MenuService implements OnModuleInit {
           found.price_medium = s.price_medium ?? null;
           found.price_large = s.price_large ?? null;
           await this.productRepo.save(found);
+        } else {
+          await this.productRepo.save(this.productRepo.create(s));
         }
+      }
+      return;
+    }
+
+    if (existing.length > 0) {
+      // Add any newly introduced products (e.g., double-pepperoni, hawaiian, chicken)
+      const existingCodes = new Set(existing.map((e) => e.code));
+      const missing = seeds.filter((s) => s.code && !existingCodes.has(s.code));
+      if (missing.length > 0) {
+        await this.productRepo.save(
+          missing.map((s) => this.productRepo.create(s)),
+        );
       }
       return;
     }
@@ -313,7 +370,13 @@ export class MenuService implements OnModuleInit {
     category: ProductCategory,
     onlyAvailable = true,
   ): Promise<ProductEntity[]> {
-    const where: FindOptionsWhere<ProductEntity> = { category };
+    const categories: ProductCategory[] =
+      category === 'snack' || category === 'side'
+        ? ['snack', 'side']
+        : [category];
+    const where: FindOptionsWhere<ProductEntity> = {
+      category: In(categories),
+    };
     if (onlyAvailable) where.is_available = true;
     return this.productRepo.find({
       where,
@@ -339,6 +402,36 @@ export class MenuService implements OnModuleInit {
     const product = await this.findById(id);
     if (!product) return null;
     product.is_available = !product.is_available;
+    return this.productRepo.save(product);
+  }
+
+  async updateImageFileId(
+    id: string,
+    fileId: string,
+  ): Promise<ProductEntity | null> {
+    const product = await this.findById(id);
+    if (!product) return null;
+    product.image_file_id = fileId;
+    return this.productRepo.save(product);
+  }
+
+  async updateProductPrice(
+    id: string,
+    price: number,
+  ): Promise<ProductEntity | null> {
+    const product = await this.findById(id);
+    if (!product) return null;
+    if (product.category === 'pizza') {
+      const diff = price - Number(product.base_price);
+      product.base_price = price;
+      if (product.price_medium != null) product.price_medium = price;
+      if (product.price_small != null)
+        product.price_small = Math.max(1000, Number(product.price_small) + diff);
+      if (product.price_large != null)
+        product.price_large = Math.max(1000, Number(product.price_large) + diff);
+    } else {
+      product.base_price = price;
+    }
     return this.productRepo.save(product);
   }
 

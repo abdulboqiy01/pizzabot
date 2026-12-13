@@ -14,6 +14,12 @@ export class CustomerProfileEntity extends BaseEntity {
   @Column({ type: 'varchar', length: 8, default: 'en' })
   language: Language;
 
+  @Column({ default: false })
+  language_selected: boolean;
+
+  @Column({ type: 'varchar', length: 128, nullable: true })
+  username: string | null;
+
   @Column({ type: 'varchar', length: 128, nullable: true })
   full_name: string | null;
 
@@ -22,6 +28,12 @@ export class CustomerProfileEntity extends BaseEntity {
 
   @Column({ type: 'varchar', length: 256, nullable: true })
   password_hash: string | null;
+
+  @Column({ default: false })
+  registration_completed: boolean;
+
+  @Column({ type: 'timestamp', nullable: true })
+  last_activity: Date | null;
 
   @Column({ type: 'uuid', nullable: true })
   favorite_pizza_id: string | null;
@@ -46,4 +58,13 @@ export class CustomerProfileEntity extends BaseEntity {
 
   @Column({ type: 'text', nullable: true })
   delivery_address: string | null;
+
+  @Column({ type: 'double precision', nullable: true })
+  latitude: number | null;
+
+  @Column({ type: 'double precision', nullable: true })
+  longitude: number | null;
+
+  @Column({ type: 'uuid', nullable: true })
+  branch_id: string | null;
 }

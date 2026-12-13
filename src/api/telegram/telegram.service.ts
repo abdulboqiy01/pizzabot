@@ -4,12 +4,12 @@ import {
   OnModuleDestroy,
   OnModuleInit,
 } from '@nestjs/common';
-import { Context, Markup, Telegraf } from 'telegraf';
+import * as fs from 'fs';
+import { Context, Input, Markup, Telegraf } from 'telegraf';
 import { config } from '../../config';
 import {
   formatPrice,
-  KEYBOARD_LABELS,
-  matchKeyboardAction,
+  MULTI_LANG_PROMPT,
   sizeLabel,
   statusLabel,
   TEXTS,
@@ -17,7 +17,6 @@ import {
 import {
   DraftPizzaState,
   Language,
-  ORDER_STATUSES,
   OrderStatus,
   PizzaSize,
   ProductCategory,
@@ -27,24 +26,29 @@ import { CartService } from '../../modules/cart/cart.service';
 import { OrderService } from '../../modules/order/order.service';
 import { CustomerService } from '../../modules/customer/customer.service';
 import { AiService } from '../../modules/ai/ai.service';
+import { BranchService } from '../../modules/branch/branch.service';
 import { CartItemEntity } from '../../core/entity/cart-item.entity';
 import { OrderEntity } from '../../core/entity/order.entity';
-
-function escapeMarkdown(text: string): string {
-  return text.replace(/([\\_*\[\]`])/g, '\\$1');
-}
+import { ProductEntity } from '../../core/entity/product.entity';
+import { CustomerProfileEntity } from '../../core/entity/customer-profile.entity';
 
 function escapeHtml(text: string): string {
   return text
     .replace(/&/g, '&amp;')
     .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;');
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+function escapeMarkdown(text: string): string {
+  return text.replace(/([\\_*\[\]`])/g, '\\$1');
 }
 
 @Injectable()
 export class TelegramService implements OnModuleInit, OnModuleDestroy {
   private readonly logger = new Logger(TelegramService.name);
   private bot: Telegraf;
+  private readonly confirmingOrders = new Set<string>();
 
   constructor(
     private readonly menuService: MenuService,
@@ -52,6 +56,7 @@ export class TelegramService implements OnModuleInit, OnModuleDestroy {
     private readonly orderService: OrderService,
     private readonly customerService: CustomerService,
     private readonly aiService: AiService,
+    private readonly branchService: BranchService,
   ) {}
 
   async onModuleInit() {
@@ -69,22 +74,6 @@ export class TelegramService implements OnModuleInit, OnModuleDestroy {
       .catch((e: Error) =>
         this.logger.error(`Telegram connection failed: ${e.message}`),
       );
-
-    if (config.WEBAPP_URL.startsWith('https://')) {
-      try {
-        await this.bot.telegram.setChatMenuButton({
-          menuButton: {
-            type: 'web_app',
-            text: '🍕 Меню',
-            web_app: { url: `${config.WEBAPP_URL}/webapp/` },
-          },
-        });
-      } catch (e) {
-        this.logger.warn(
-          `Failed to set chat menu button: ${(e as Error).message}`,
-        );
-      }
-    }
   }
 
   onModuleDestroy() {
@@ -94,123 +83,269 @@ export class TelegramService implements OnModuleInit, OnModuleDestroy {
   private getIds(ctx: Context): {
     chatId: string;
     userId: string;
+    username: string;
     name: string;
   } {
     const chatId = String(ctx.chat?.id ?? ctx.from?.id ?? '');
     const userId = String(ctx.from?.id ?? '');
+    const username = ctx.from?.username ? `@${ctx.from.username}` : '';
     const name =
       [ctx.from?.first_name, ctx.from?.last_name].filter(Boolean).join(' ') ||
       ctx.from?.username ||
       'Customer';
-    return { chatId, userId, name };
+    return { chatId, userId, username, name };
   }
 
   private isAdmin(userId: string): boolean {
     return config.ADMIN_IDS.includes(userId);
   }
 
-  private getMainKeyboard(lang: Language) {
-    const k = KEYBOARD_LABELS[lang];
-    return Markup.keyboard([
-      [k.menu, k.cart],
-      [k.orders, k.favorites],
-      [k.delivery, k.help],
-    ]).resize();
+  private async safeAnswerCb(ctx: Context, text?: string, alert = false) {
+    try {
+      await ctx.answerCbQuery(text, { show_alert: alert });
+    } catch {
+      // Ignore expired callback query errors
+    }
   }
 
-  private getAddressRequestKeyboard(lang: Language) {
-    return Markup.keyboard([
-      [Markup.button.locationRequest(TEXTS[lang].sendLocationBtn)],
-    ])
-      .resize()
-      .oneTime();
+  private async safeEditOrReply(
+    ctx: Context,
+    text: string,
+    extra: object = {},
+  ) {
+    const msg = ctx.callbackQuery?.message;
+    if (msg && 'text' in msg) {
+      try {
+        await ctx.editMessageText(text, extra);
+        return;
+      } catch (e) {
+        const m = (e as Error).message || '';
+        if (m.includes('message is not modified')) return;
+      }
+    } else if (msg && 'photo' in msg) {
+      try {
+        await ctx.deleteMessage();
+      } catch {
+        // Ignore if cannot delete
+      }
+    }
+    await ctx.reply(text, extra);
   }
 
-  private async getUserLang(chatId: string, userId: string): Promise<Language> {
-    const profile = await this.customerService.getOrCreateProfile(
-      chatId,
-      userId,
-    );
-    return profile.language || 'en';
+  private async safeEditCaption(
+    ctx: Context,
+    caption: string,
+    extra: object = {},
+  ) {
+    const msg = ctx.callbackQuery?.message;
+    if (msg && 'photo' in msg) {
+      try {
+        await ctx.editMessageCaption(caption, extra);
+        return;
+      } catch (e) {
+        const m = (e as Error).message || '';
+        if (m.includes('message is not modified')) return;
+      }
+    } else if (msg && 'text' in msg) {
+      try {
+        await ctx.editMessageText(caption, extra);
+        return;
+      } catch (e) {
+        const m = (e as Error).message || '';
+        if (m.includes('message is not modified')) return;
+      }
+    }
+    await ctx.reply(caption, extra);
   }
 
   private registerHandlers() {
+    // --- Commands ---
     this.bot.start(async (ctx) => {
-  const { chatId, userId } = this.getIds(ctx);
-  const profile = await this.customerService.getOrCreateProfile(
-    chatId,
-    userId,
-  );
-  const lang = profile.language || 'en';
-
-  // Всегда начинаем сInline-кнопок выбора языка
-  await this.sendLanguageSelector(ctx, lang);
-  
-  // Ждем, пока пользователь нажмет кнопку языка
-  await this.customerService.setAwaitingField(chatId, userId, 'language');
-});
-
-    this.bot.command('lang', async (ctx) => {
-      const { chatId, userId } = this.getIds(ctx);
-      const lang = await this.getUserLang(chatId, userId);
-      await this.sendLanguageSelector(ctx, lang);
+      const { chatId, userId, username } = this.getIds(ctx);
+      const profile = await this.customerService.getOrCreateProfile(
+        chatId,
+        userId,
+        'ru',
+        username,
+      );
+      await this.continueRegistrationOrShowMenu(ctx, profile);
     });
 
     this.bot.command('menu', async (ctx) => {
-      const { chatId, userId } = this.getIds(ctx);
-      const lang = await this.getUserLang(chatId, userId);
-      await this.showMenu(ctx, lang, 'pizza');
+      const { chatId, userId, username } = this.getIds(ctx);
+      const profile = await this.customerService.getOrCreateProfile(
+        chatId,
+        userId,
+        'ru',
+        username,
+      );
+      if (!profile.registration_completed) {
+        return this.continueRegistrationOrShowMenu(ctx, profile);
+      }
+      await this.showCategories(ctx, profile.language, false);
     });
 
     this.bot.command('cart', async (ctx) => {
-      const { chatId, userId } = this.getIds(ctx);
-      const lang = await this.getUserLang(chatId, userId);
-      await this.showCart(ctx, chatId, userId, lang);
+      const { chatId, userId, username } = this.getIds(ctx);
+      const profile = await this.customerService.getOrCreateProfile(
+        chatId,
+        userId,
+        'ru',
+        username,
+      );
+      if (!profile.registration_completed) {
+        return this.continueRegistrationOrShowMenu(ctx, profile);
+      }
+      await this.showCart(ctx, chatId, userId, profile.language, false);
     });
 
     this.bot.command(['order', 'orders'], async (ctx) => {
-      const { chatId, userId } = this.getIds(ctx);
-      const lang = await this.getUserLang(chatId, userId);
-      await this.showOrders(ctx, chatId, userId, lang);
+      const { chatId, userId, username } = this.getIds(ctx);
+      const profile = await this.customerService.getOrCreateProfile(
+        chatId,
+        userId,
+        'ru',
+        username,
+      );
+      if (!profile.registration_completed) {
+        return this.continueRegistrationOrShowMenu(ctx, profile);
+      }
+      await this.showOrders(ctx, chatId, userId, profile.language, false);
     });
 
-    this.bot.command('help', async (ctx) => {
+    this.bot.command('profile', async (ctx) => {
+      const { chatId, userId, username } = this.getIds(ctx);
+      const profile = await this.customerService.getOrCreateProfile(
+        chatId,
+        userId,
+        'ru',
+        username,
+      );
+      if (!profile.registration_completed) {
+        return this.continueRegistrationOrShowMenu(ctx, profile);
+      }
+      await this.showProfile(ctx, profile, false);
+    });
+
+    this.bot.command('lang', async (ctx) => {
+      await this.sendLanguageSelector(ctx);
+    });
+
+    this.bot.command('stats', async (ctx) => {
       const { chatId, userId } = this.getIds(ctx);
-      const lang = await this.getUserLang(chatId, userId);
-      await ctx.reply(TEXTS[lang].help, {
-        parse_mode: 'Markdown',
-        ...this.getMainKeyboard(lang),
-      });
+      const profile = await this.customerService.getOrCreateProfile(
+        chatId,
+        userId,
+      );
+      if (!this.isAdmin(userId)) {
+        await ctx.reply(TEXTS[profile.language].adminDenied);
+        return;
+      }
+      await this.showStatsMessage(ctx);
     });
 
     this.bot.command('admin', async (ctx) => {
       const { chatId, userId } = this.getIds(ctx);
-      const lang = await this.getUserLang(chatId, userId);
+      const profile = await this.customerService.getOrCreateProfile(
+        chatId,
+        userId,
+      );
       if (!this.isAdmin(userId)) {
-        await ctx.reply(TEXTS[lang].adminDenied);
+        await ctx.reply(TEXTS[profile.language].adminDenied);
         return;
       }
-      await this.showAdminHome(ctx);
+      await this.showAdminHome(ctx, false);
     });
 
-    this.bot.command('webapp', async (ctx) => {
-      if (config.WEBAPP_URL.startsWith('https://')) {
-        await ctx.reply(
-          '🌐 Нажмите кнопку ниже, чтобы открыть сайт прямо в Telegram:',
-          Markup.inlineKeyboard([
-            [
-              Markup.button.webApp(
-                '🍕 Открыть Web App',
-                `${config.WEBAPP_URL}/webapp/`,
-              ),
-            ],
-          ]),
-        );
+    // --- Contact Handler (Phone Registration) ---
+    this.bot.on('contact', async (ctx) => {
+      const { chatId, userId, username } = this.getIds(ctx);
+      const contact = ctx.message.contact;
+      const profile = await this.customerService.getOrCreateProfile(
+        chatId,
+        userId,
+        'ru',
+        username,
+      );
+      const lang = profile.language || 'ru';
+
+      if (contact.user_id && String(contact.user_id) !== userId) {
+        await ctx.reply(TEXTS[lang].wrongContactOwner);
+        return;
+      }
+
+      await this.customerService.setPhoneNumber(
+        chatId,
+        userId,
+        contact.phone_number,
+      );
+      await this.customerService.setAwaitingField(chatId, userId, null);
+
+      await ctx.reply(TEXTS[lang].phoneUpdated, Markup.removeKeyboard());
+
+      const updated = await this.customerService.getOrCreateProfile(
+        chatId,
+        userId,
+      );
+      if (!updated.registration_completed) {
+        await this.askDeliveryMethod(ctx, lang);
       } else {
+        await this.showProfile(ctx, updated, false);
+      }
+    });
+
+    // --- Location Handler (Delivery Coordinates) ---
+    this.bot.on('location', async (ctx) => {
+      const { chatId, userId, username } = this.getIds(ctx);
+      const loc = ctx.message.location;
+      const profile = await this.customerService.getOrCreateProfile(
+        chatId,
+        userId,
+        'ru',
+        username,
+      );
+      const lang = profile.language || 'ru';
+
+      await this.customerService.setLocation(
+        chatId,
+        userId,
+        loc.latitude,
+        loc.longitude,
+      );
+      await this.customerService.setRegistrationCompleted(chatId, userId, true);
+      await this.customerService.setAwaitingField(chatId, userId, null);
+
+      await ctx.reply(TEXTS[lang].locationSaved, Markup.removeKeyboard());
+      await this.showMainMenu(ctx, lang, false);
+    });
+
+    // --- Photo Handler (Admin product photo upload) ---
+    this.bot.on('photo', async (ctx) => {
+      const { chatId, userId } = this.getIds(ctx);
+      if (!this.isAdmin(userId)) return;
+
+      const session = await this.customerService.getOrCreateSession(
+        chatId,
+        userId,
+      );
+      if (!session.awaiting_field?.startsWith('admin_photo:')) return;
+
+      const productId = session.awaiting_field.split(':')[1];
+      const photos = ctx.message.photo;
+      const best = photos[photos.length - 1];
+      if (!best) return;
+
+      const updated = await this.menuService.updateImageFileId(
+        productId,
+        best.file_id,
+      );
+      await this.customerService.setAwaitingField(chatId, userId, null);
+      if (updated) {
         await ctx.reply(
-          '⚠️ WEBAPP_URL не настроен (нужен HTTPS-адрес, например через ngrok или хостинг). Укажите WEBAPP_URL=https://... в .env файле.',
+          `✅ Фото для "${updated.name_ru}" сохранено (file_id обновлен)!`,
         );
       }
+      await this.showAdminHome(ctx, false);
     });
 
     // --- Callback Queries ---
@@ -219,152 +354,224 @@ export class TelegramService implements OnModuleInit, OnModuleDestroy {
         'data' in ctx.callbackQuery ? ctx.callbackQuery.data : undefined;
       if (!data) return;
 
-      const { chatId, userId, name } = this.getIds(ctx);
-      const lang = await this.getUserLang(chatId, userId);
+      const { chatId, userId, username, name } = this.getIds(ctx);
+      const profile = await this.customerService.getOrCreateProfile(
+        chatId,
+        userId,
+        'ru',
+        username,
+      );
+      const lang = profile.language || 'ru';
+      const t = TEXTS[lang];
 
       try {
         // Language selection
-        if (data.startsWith('lang:')) {
+        if (data.startsWith('l:')) {
           const newLang = data.split(':')[1] as Language;
-          const updatedProfile = await this.customerService.setLanguage(
+          const updated = await this.customerService.setLanguage(
             chatId,
             userId,
             newLang,
           );
-          await ctx.answerCbQuery();
-          if (!updatedProfile.full_name) {
-            await ctx.reply(TEXTS[newLang].langUpdated);
-            await this.customerService.setAwaitingField(
-              chatId,
-              userId,
-              'full_name',
-            );
-            await ctx.reply(TEXTS[newLang].askFullName, {
-              parse_mode: 'Markdown',
-            });
-          } else if (!updatedProfile.phone_number) {
-            await ctx.reply(TEXTS[newLang].langUpdated);
-            await this.customerService.setAwaitingField(
-              chatId,
-              userId,
-              'phone',
-            );
-            await this.askPhoneWithContactButton(ctx, newLang);
-          } else {
-            await ctx.reply(
-              TEXTS[newLang].langUpdated,
-              this.getMainKeyboard(newLang),
-            );
+          await this.safeAnswerCb(ctx);
+          await this.safeEditOrReply(ctx, TEXTS[newLang].langUpdated);
+          await this.continueRegistrationOrShowMenu(ctx, updated);
+          return;
+        }
+
+        // Ignore decorative header buttons
+        if (data === 'noop') {
+          await this.safeAnswerCb(ctx);
+          return;
+        }
+
+        // Delivery method selection (Registration or Profile change)
+        if (data === 'dl:del') {
+          await this.safeAnswerCb(ctx);
+          await this.customerService.setAwaitingField(
+            chatId,
+            userId,
+            'location',
+          );
+          await ctx.reply(t.askLocation, {
+            ...Markup.keyboard([
+              [Markup.button.locationRequest(t.sendLocationBtn)],
+            ])
+              .resize()
+              .oneTime(),
+          });
+          return;
+        }
+
+        if (data === 'dl:pck') {
+          await this.safeAnswerCb(ctx);
+          await this.showBranchSelector(ctx, lang);
+          return;
+        }
+
+        if (data.startsWith('dl:br:')) {
+          const branchId = data.split(':')[2];
+          const branch = await this.branchService.findById(branchId);
+          if (!branch) {
+            await this.safeAnswerCb(ctx);
+            return;
           }
+          await this.customerService.setBranch(chatId, userId, branch.id);
+          await this.customerService.setRegistrationCompleted(
+            chatId,
+            userId,
+            true,
+          );
+          await this.customerService.setAwaitingField(chatId, userId, null);
+          await this.safeAnswerCb(ctx);
+          const brName = this.branchService.getLocalizedName(branch, lang);
+          await this.safeEditOrReply(ctx, t.branchSelected(brName));
+          await this.showMainMenu(ctx, lang, false);
           return;
         }
 
-        // Menu category tabs
-        if (data.startsWith('menu:cat:')) {
-          const cat = data.split(':')[2] as ProductCategory;
-          await ctx.answerCbQuery();
-          await this.showMenu(ctx, lang, cat, true);
+        // Guard: require completed registration for store actions
+        if (!profile.registration_completed && !data.startsWith('a:')) {
+          await this.safeAnswerCb(ctx);
+          await this.continueRegistrationOrShowMenu(ctx, profile);
           return;
         }
 
-        // Select pizza -> show details + sizes
-        if (data.startsWith('pizza:select:')) {
-          const productId = data.split(':')[2];
-          await ctx.answerCbQuery();
-          await this.showPizzaSizes(ctx, chatId, userId, productId, lang);
+        // Main menu navigation
+        if (data === 'm:home') {
+          await this.safeAnswerCb(ctx);
+          await this.showMainMenu(ctx, lang, true);
+          return;
+        }
+        if (data === 'm:cats') {
+          await this.safeAnswerCb(ctx);
+          await this.showCategories(ctx, lang, true);
+          return;
+        }
+        if (data === 'm:cart') {
+          await this.safeAnswerCb(ctx);
+          await this.showCart(ctx, chatId, userId, lang, true);
+          return;
+        }
+        if (data === 'm:orders') {
+          await this.safeAnswerCb(ctx);
+          await this.showOrders(ctx, chatId, userId, lang, true);
+          return;
+        }
+        if (data === 'm:prof') {
+          await this.safeAnswerCb(ctx);
+          await this.showProfile(ctx, profile, true);
+          return;
+        }
+        if (data === 'm:cont') {
+          await this.safeAnswerCb(ctx);
+          await this.safeEditOrReply(ctx, t.contactsText, {
+            parse_mode: 'Markdown',
+            ...Markup.inlineKeyboard([
+              [Markup.button.callback(t.backBtn, 'm:home')],
+            ]),
+          });
           return;
         }
 
-        // Select size -> show crust
-        if (data.startsWith('pizza:size:')) {
+        // Categories
+        if (data.startsWith('c:')) {
+          const category = data.split(':')[1] as ProductCategory;
+          await this.safeAnswerCb(ctx);
+          await this.showCategoryItems(ctx, category, lang, true);
+          return;
+        }
+
+        // Select Pizza -> Send separate Photo Card
+        if (data.startsWith('p:')) {
+          const productId = data.split(':')[1];
+          await this.safeAnswerCb(ctx);
+          await this.sendPizzaCard(ctx, chatId, userId, productId, lang);
+          return;
+        }
+
+        // Draft pizza controls
+        if (data.startsWith('d:sz:')) {
           const size = data.split(':')[2] as PizzaSize;
-          await ctx.answerCbQuery();
-          await this.handleSelectSize(ctx, chatId, userId, size, lang);
+          await this.safeAnswerCb(ctx);
+          await this.updateDraftAndRefreshCard(ctx, chatId, userId, lang, {
+            size,
+          });
           return;
         }
-
-        // Select crust -> show toppings
-        if (data.startsWith('pizza:crust:')) {
+        if (data.startsWith('d:cr:')) {
           const crustId = data.split(':')[2];
-          await ctx.answerCbQuery();
-          await this.handleSelectCrust(ctx, chatId, userId, crustId, lang);
+          await this.safeAnswerCb(ctx);
+          await this.updateDraftAndRefreshCard(ctx, chatId, userId, lang, {
+            crustId,
+          });
           return;
         }
-
-        // Toggle extra cheese
-        if (data === 'pizza:toggle_cheese') {
-          await ctx.answerCbQuery();
+        if (data === 'd:ec') {
+          await this.safeAnswerCb(ctx);
           const session = await this.customerService.getOrCreateSession(
             chatId,
             userId,
           );
-          const draft: DraftPizzaState = session.draft_item || {};
-          draft.extraCheese = !draft.extraCheese;
-          await this.customerService.saveDraft(chatId, userId, draft);
-          await this.showToppingsSelector(ctx, draft, lang, true);
+          const draft = session.draft_item || {};
+          await this.updateDraftAndRefreshCard(ctx, chatId, userId, lang, {
+            extraCheese: !draft.extraCheese,
+          });
           return;
         }
-
-        // Toggle topping
-        if (data.startsWith('pizza:toggle_top:')) {
+        if (data.startsWith('d:tp:')) {
           const topId = data.split(':')[2];
-          await ctx.answerCbQuery();
+          await this.safeAnswerCb(ctx);
           const session = await this.customerService.getOrCreateSession(
             chatId,
             userId,
           );
-          const draft: DraftPizzaState = session.draft_item || {};
-          const list = new Set(draft.toppingIds || []);
-          if (list.has(topId)) list.delete(topId);
-          else list.add(topId);
-          draft.toppingIds = Array.from(list);
-          await this.customerService.saveDraft(chatId, userId, draft);
-          await this.showToppingsSelector(ctx, draft, lang, true);
+          const draft = session.draft_item || {};
+          const set = new Set(draft.toppingIds || []);
+          if (set.has(topId)) set.delete(topId);
+          else set.add(topId);
+          await this.updateDraftAndRefreshCard(ctx, chatId, userId, lang, {
+            toppingIds: Array.from(set),
+          });
           return;
         }
-
-        // Next from toppings -> quantity
-        if (data === 'pizza:toppings_done') {
-          await ctx.answerCbQuery();
+        if (data === 'd:q:+') {
+          await this.safeAnswerCb(ctx);
           const session = await this.customerService.getOrCreateSession(
             chatId,
             userId,
           );
-          const draft: DraftPizzaState = session.draft_item || {};
-          if (!draft.quantity) draft.quantity = 1;
-          await this.customerService.saveDraft(chatId, userId, draft);
-          await this.showQuantitySelector(ctx, draft, lang, true);
+          const qty = Math.min(20, (session.draft_item?.quantity || 1) + 1);
+          await this.updateDraftAndRefreshCard(ctx, chatId, userId, lang, {
+            quantity: qty,
+          });
           return;
         }
-
-        // Adjust draft quantity
-        if (data.startsWith('pizza:qty:')) {
-          const qtyVal = Number(data.split(':')[2]);
-          await ctx.answerCbQuery();
+        if (data === 'd:q:-') {
+          await this.safeAnswerCb(ctx);
           const session = await this.customerService.getOrCreateSession(
             chatId,
             userId,
           );
-          const draft: DraftPizzaState = session.draft_item || {};
-          draft.quantity = Math.max(1, Math.min(20, qtyVal));
-          await this.customerService.saveDraft(chatId, userId, draft);
-          await this.showQuantitySelector(ctx, draft, lang, true);
+          const qty = Math.max(1, (session.draft_item?.quantity || 1) - 1);
+          await this.updateDraftAndRefreshCard(ctx, chatId, userId, lang, {
+            quantity: qty,
+          });
           return;
         }
-
-        // Confirm add pizza draft to cart
-        if (data === 'pizza:add_cart') {
-          await ctx.answerCbQuery();
+        if (data === 'd:add') {
           await this.commitDraftToCart(ctx, chatId, userId, lang);
           return;
         }
 
-        // Add drink or side directly
-        if (data.startsWith('item:add:')) {
+        // Add non-pizza item directly to cart
+        if (data.startsWith('i:add:')) {
           const productId = data.split(':')[2];
-          await ctx.answerCbQuery();
           const product = await this.menuService.findById(productId);
-          if (!product || !product.is_available) return;
+          if (!product || !product.is_available) {
+            await this.safeAnswerCb(ctx, t.noProducts, true);
+            return;
+          }
           await this.cartService.addItem({
             chatId,
             userId,
@@ -375,318 +582,252 @@ export class TelegramService implements OnModuleInit, OnModuleDestroy {
             unitPrice: Number(product.base_price),
             customizations: {},
           });
-          await ctx.reply(
-            `${TEXTS[lang].addedToCart} (${this.menuService.getLocalizedName(product, lang)})`,
+          await this.safeAnswerCb(ctx, t.addedToCart);
+          return;
+        }
+
+        // Cart controls
+        if (data.startsWith('k:+:')) {
+          await this.cartService.updateQuantity(
+            chatId,
+            userId,
+            data.split(':')[2],
+            1,
           );
-          return;
-        }
-
-        // Cart operations
-        if (data.startsWith('cart:inc:')) {
-          const itemId = data.split(':')[2];
-          await ctx.answerCbQuery();
-          await this.cartService.updateQuantity(chatId, userId, itemId, 1);
+          await this.safeAnswerCb(ctx);
           await this.showCart(ctx, chatId, userId, lang, true);
           return;
         }
-        if (data.startsWith('cart:dec:')) {
-          const itemId = data.split(':')[2];
-          await ctx.answerCbQuery();
-          await this.cartService.updateQuantity(chatId, userId, itemId, -1);
+        if (data.startsWith('k:-:')) {
+          await this.cartService.updateQuantity(
+            chatId,
+            userId,
+            data.split(':')[2],
+            -1,
+          );
+          await this.safeAnswerCb(ctx);
           await this.showCart(ctx, chatId, userId, lang, true);
           return;
         }
-        if (data.startsWith('cart:del:')) {
-          const itemId = data.split(':')[2];
-          await ctx.answerCbQuery();
-          await this.cartService.removeItem(chatId, userId, itemId);
+        if (data.startsWith('k:x:')) {
+          await this.cartService.removeItem(chatId, userId, data.split(':')[2]);
+          await this.safeAnswerCb(ctx);
           await this.showCart(ctx, chatId, userId, lang, true);
           return;
         }
-        if (data === 'cart:clear') {
-          await ctx.answerCbQuery();
+        if (data === 'k:clr') {
           await this.cartService.clearCart(chatId, userId);
+          await this.safeAnswerCb(ctx);
           await this.showCart(ctx, chatId, userId, lang, true);
           return;
         }
-        if (data === 'cart:show') {
-          await ctx.answerCbQuery();
-          await this.showCart(ctx, chatId, userId, lang);
-          return;
-        }
 
-        // Order Confirmation flow
-        if (data === 'order:review') {
-          await ctx.answerCbQuery();
+        // Checkout & Order confirmation
+        if (data === 'o:rev') {
+          await this.safeAnswerCb(ctx);
           await this.showOrderConfirmation(ctx, chatId, userId, lang);
           return;
         }
-        if (data === 'order:confirm') {
-          await ctx.answerCbQuery();
+        if (data === 'o:cfm') {
+          await this.safeAnswerCb(ctx);
           await this.confirmOrder(ctx, chatId, userId, name, lang);
           return;
         }
-        if (data === 'order:edit') {
-          await ctx.answerCbQuery();
-          await this.showCart(ctx, chatId, userId, lang);
+        if (data === 'o:edt') {
+          await this.safeAnswerCb(ctx);
+          await this.showCart(ctx, chatId, userId, lang, true);
           return;
         }
-        if (data === 'order:cancel_confirm') {
-          await ctx.answerCbQuery();
-          await ctx.reply(TEXTS[lang].orderCancelledAction);
+        if (data === 'o:cnc') {
+          await this.safeAnswerCb(ctx);
+          await this.safeEditOrReply(ctx, t.orderCancelledAction, {
+            ...Markup.inlineKeyboard([
+              [Markup.button.callback(t.cartBtn, 'm:cart')],
+              [Markup.button.callback(t.backBtn, 'm:home')],
+            ]),
+          });
           return;
         }
-        if (data.startsWith('order:user_cancel:')) {
+        if (data.startsWith('o:uc:')) {
           const orderId = data.split(':')[2];
-          await ctx.answerCbQuery();
           const res = await this.orderService.cancelUserOrder(
             chatId,
             userId,
             orderId,
           );
+          await this.safeAnswerCb(ctx);
           if (res.ok && res.order) {
-            await ctx.reply(
-              TEXTS[lang].orderCancelledByUser(res.order.order_number),
-            );
+            await ctx.reply(t.orderCancelledByUser(res.order.order_number));
           } else {
-            await ctx.reply(TEXTS[lang].cannotCancelOrder);
+            await ctx.reply(t.cannotCancelOrder);
           }
           return;
         }
 
-        // Delivery preferences
-        if (data === 'delivery:type:delivery') {
-          await ctx.answerCbQuery();
-          await this.customerService.setDeliveryPreference(
-            chatId,
-            userId,
-            'delivery',
-          );
+        // Profile actions
+        if (data === 'pr:name') {
+          await this.safeAnswerCb(ctx);
           await this.customerService.setAwaitingField(
             chatId,
             userId,
-            'address',
+            'edit_name',
           );
-          await ctx.reply(
-  TEXTS[lang].askAddress,
-  this.getAddressRequestKeyboard(lang),
-);
+          await ctx.reply(t.askName);
           return;
         }
-        if (data === 'delivery:type:pickup') {
-          await ctx.answerCbQuery();
-          await this.customerService.setDeliveryPreference(
-            chatId,
-            userId,
-            'pickup',
-          );
-          await ctx.reply(TEXTS[lang].pickupSaved);
+        if (data === 'pr:phone') {
+          await this.safeAnswerCb(ctx);
+          await this.customerService.setAwaitingField(chatId, userId, 'phone');
+          await ctx.reply(t.askPhone, {
+            ...Markup.keyboard([
+              [Markup.button.contactRequest(t.shareContactBtn)],
+            ])
+              .resize()
+              .oneTime(),
+          });
           return;
         }
-        if (data === 'delivery:set_address') {
-          await ctx.answerCbQuery();
-          await this.customerService.setAwaitingField(
-            chatId,
-            userId,
-            'address',
-          );
-          await ctx.reply(
-  TEXTS[lang].askAddress,
-  this.getAddressRequestKeyboard(lang),
-);
+        if (data === 'pr:del') {
+          await this.safeAnswerCb(ctx);
+          await this.askDeliveryMethod(ctx, lang);
           return;
         }
-
-        // Favorites & Delete Data
-        if (data === 'fav:order_usual') {
-          await ctx.answerCbQuery();
-          await this.handleOrderUsual(ctx, chatId, userId, lang);
+        if (data === 'pr:lang') {
+          await this.safeAnswerCb(ctx);
+          await this.sendLanguageSelector(ctx);
           return;
         }
-        if (data === 'fav:delete_data') {
-          await ctx.answerCbQuery();
+        if (data === 'pr:clr') {
+          await this.safeAnswerCb(ctx);
           await this.customerService.deletePersonalData(chatId, userId);
-          await ctx.reply(TEXTS[lang].dataDeleted);
+          await ctx.reply(t.dataDeleted);
           return;
         }
 
-        // --- Admin Callbacks (strictly guarded) ---
-        if (data.startsWith('admin:')) {
+        // Admin callbacks
+        if (data.startsWith('a:')) {
           if (!this.isAdmin(userId)) {
-            await ctx.answerCbQuery(TEXTS[lang].adminDenied, {
-              show_alert: true,
-            });
+            await this.safeAnswerCb(ctx, t.adminDenied, true);
             return;
           }
-          await ctx.answerCbQuery();
-          await this.handleAdminCallback(ctx, data);
+          await this.safeAnswerCb(ctx);
+          await this.handleAdminCallback(ctx, chatId, userId, data);
           return;
         }
       } catch (err) {
         this.logger.error(`Callback error (${data}): ${(err as Error).message}`);
+        await this.safeAnswerCb(ctx);
       }
     });
 
-    // --- Contact Sharing (Telegram Phone Number) ---
-    this.bot.on('contact', async (ctx) => {
-      const { chatId, userId, name } = this.getIds(ctx);
-      const contact = ctx.message.contact;
-      const profile = await this.customerService.getOrCreateProfile(
-        chatId,
-        userId,
-      );
-      const lang = profile.language || 'en';
-
-      let fullName = profile.full_name;
-      if (!fullName) {
-        const fromContact = [contact.first_name, contact.last_name]
-          .filter(Boolean)
-          .join(' ')
-          .trim();
-        fullName = fromContact || name;
-        await this.customerService.setFullName(chatId, userId, fullName);
-      }
-
-      await this.customerService.setPhoneNumber(
-        chatId,
-        userId,
-        contact.phone_number,
-      );
-      await this.customerService.setAwaitingField(chatId, userId, null);
-
-      await ctx.reply(
-        TEXTS[lang].profileSaved(fullName, contact.phone_number),
-        {
-          parse_mode: 'Markdown',
-          ...this.getMainKeyboard(lang),
-        },
-      );
-    });
-
-    // --- Geolocation -> Delivery Address ---
-    this.bot.on('location', async (ctx) => {
-      const { chatId, userId } = this.getIds(ctx);
-      const profile = await this.customerService.getOrCreateProfile(
-        chatId,
-        userId,
-      );
-      const lang = profile.language || 'en';
-      const t = TEXTS[lang];
-      const location = ctx.message.location;
-      const session = await this.customerService.getOrCreateSession(
-        chatId,
-        userId,
-      );
-
-      await ctx.sendChatAction('typing');
-
-      const address = await this.reverseGeocode(
-        location.latitude,
-        location.longitude,
-        lang,
-      );
-
-      if (!address) {
-        await ctx.reply(
-          t.locationNotRecognized,
-          this.getAddressRequestKeyboard(lang),
-        );
-        return;
-      }
-
-      await this.customerService.setDeliveryPreference(
-        chatId,
-        userId,
-        'delivery',
-        address,
-      );
-      if (session.awaiting_field === 'address') {
-        await this.customerService.setAwaitingField(chatId, userId, null);
-      }
-      await ctx.reply(t.addressSaved(address), this.getMainKeyboard(lang));
-    });
-
-    // --- Text Messages (Reply Keyboard + Natural Language AI) ---
+    // --- Text Messages ---
     this.bot.on('text', async (ctx) => {
       const text = ctx.message.text.trim();
-      const { chatId, userId, name } = this.getIds(ctx);
+      const { chatId, userId, username } = this.getIds(ctx);
       const profile = await this.customerService.getOrCreateProfile(
         chatId,
         userId,
+        'ru',
+        username,
       );
-      const lang = profile.language || 'en';
-
-      // Check reply keyboard action first
-      const kbAction = matchKeyboardAction(text);
-      if (kbAction) {
-        await this.customerService.setAwaitingField(chatId, userId, null);
-        if (kbAction === 'menu') return this.showMenu(ctx, lang, 'pizza');
-        if (kbAction === 'cart')
-          return this.showCart(ctx, chatId, userId, lang);
-        if (kbAction === 'orders')
-          return this.showOrders(ctx, chatId, userId, lang);
-        if (kbAction === 'favorites')
-          return this.showFavorites(ctx, chatId, userId, lang);
-        if (kbAction === 'delivery')
-          return this.showDelivery(ctx, chatId, userId, lang);
-        if (kbAction === 'help') {
-          await ctx.reply(TEXTS[lang].help, {
-            parse_mode: 'Markdown',
-            ...this.getMainKeyboard(lang),
-          });
-          return this.sendLanguageSelector(ctx, lang);
-        }
-      }
+      const lang = profile.language || 'ru';
+      const t = TEXTS[lang];
 
       const session = await this.customerService.getOrCreateSession(
         chatId,
         userId,
       );
 
-      // Check if awaiting full name
-      if (session.awaiting_field === 'full_name') {
-        await this.customerService.setFullName(chatId, userId, text);
-        await this.customerService.setAwaitingField(chatId, userId, 'phone');
-        await this.askPhoneWithContactButton(ctx, lang);
-        return;
-      }
-
-      // Check if awaiting phone number
-      if (session.awaiting_field === 'phone') {
-        const digits = text.replace(/\D/g, '');
-        if (digits.length < 7) {
-          await ctx.reply(TEXTS[lang].invalidPhone);
+      // Admin awaiting inputs
+      if (this.isAdmin(userId) && session.awaiting_field) {
+        if (session.awaiting_field.startsWith('admin_price:')) {
+          const prodId = session.awaiting_field.split(':')[1];
+          const num = Number(text.replace(/[^\d.]/g, ''));
+          if (!Number.isFinite(num) || num <= 0) {
+            await ctx.reply('⚠️ Введите корректную цену в сумах (например: 85000)');
+            return;
+          }
+          const updated = await this.menuService.updateProductPrice(prodId, num);
+          await this.customerService.setAwaitingField(chatId, userId, null);
+          if (updated) {
+            await ctx.reply(
+              `✅ Цена для "${updated.name_ru}" обновлена на ${formatPrice(num, 'ru')}.`,
+            );
+          }
+          await this.showAdminHome(ctx, false);
           return;
         }
-        await this.customerService.setPhoneNumber(chatId, userId, text);
-        await this.customerService.setAwaitingField(chatId, userId, null);
-        await ctx.reply(
-          TEXTS[lang].profileSaved(profile.full_name || name, text),
-          {
-            parse_mode: 'Markdown',
-            ...this.getMainKeyboard(lang),
-          },
-        );
-        return;
+        if (session.awaiting_field === 'admin_add_branch') {
+          await this.branchService.createBranch({
+            name_ru: text,
+            name_uz: text,
+            name_en: text,
+          });
+          await this.customerService.setAwaitingField(chatId, userId, null);
+          await ctx.reply(`✅ Филиал "${text}" добавлен!`);
+          await this.showAdminHome(ctx, false);
+          return;
+        }
       }
 
-      // Check if awaiting delivery address
-      if (session.awaiting_field === 'address') {
-        await this.customerService.setDeliveryPreference(
+      // Registration / Profile edit states
+      if (
+        session.awaiting_field === 'full_name' ||
+        session.awaiting_field === 'edit_name'
+      ) {
+        if (text.length < 2 || text.startsWith('/')) {
+          await ctx.reply(t.invalidName);
+          return;
+        }
+        const isEdit = session.awaiting_field === 'edit_name';
+        await this.customerService.setFullName(chatId, userId, text);
+        await this.customerService.setAwaitingField(chatId, userId, null);
+        if (isEdit) {
+          await ctx.reply(t.nameUpdated);
+          const refreshed = await this.customerService.getOrCreateProfile(
+            chatId,
+            userId,
+          );
+          await this.showProfile(ctx, refreshed, false);
+          return;
+        }
+        const refreshed = await this.customerService.getOrCreateProfile(
           chatId,
           userId,
-          'delivery',
-          text,
         );
-        await this.customerService.setAwaitingField(chatId, userId, null);
-        await ctx.reply(
-          TEXTS[lang].addressSaved(text),
-          this.getMainKeyboard(lang),
-        );
+        await this.continueRegistrationOrShowMenu(ctx, refreshed);
         return;
       }
 
-      // Natural language ordering via Gemini
+      if (session.awaiting_field === 'phone') {
+        await ctx.reply(t.invalidPhone, {
+          ...Markup.keyboard([
+            [Markup.button.contactRequest(t.shareContactBtn)],
+          ])
+            .resize()
+            .oneTime(),
+        });
+        return;
+      }
+
+      if (session.awaiting_field === 'location') {
+        await ctx.reply(t.needLocationMsg, {
+          ...Markup.keyboard([
+            [Markup.button.locationRequest(t.sendLocationBtn)],
+          ])
+            .resize()
+            .oneTime(),
+        });
+        return;
+      }
+
+      // Prevent skipping incomplete registration
+      if (!profile.registration_completed) {
+        await this.continueRegistrationOrShowMenu(ctx, profile);
+        return;
+      }
+
+      // Natural language ordering via Gemini AI
       await ctx.sendChatAction('typing');
       const [products, cart] = await Promise.all([
         this.menuService.getAllProducts(),
@@ -710,101 +851,338 @@ export class TelegramService implements OnModuleInit, OnModuleDestroy {
         aiResult.reply,
       );
 
-      // Execute backend-validated actions based on AI intent
       await this.applyAiAction(ctx, chatId, userId, lang, aiResult);
     });
   }
 
-  private async askPhoneWithContactButton(ctx: Context, lang: Language) {
-    await ctx.reply(TEXTS[lang].askPhone, {
-      parse_mode: 'Markdown',
-      ...Markup.keyboard([
-        [Markup.button.contactRequest(TEXTS[lang].shareContactBtn)],
-      ])
-        .resize()
-        .oneTime(),
-    });
+  // --- Registration Flow ---
+
+  private async continueRegistrationOrShowMenu(
+    ctx: Context,
+    profile: CustomerProfileEntity,
+  ) {
+    const lang = profile.language || 'ru';
+    const t = TEXTS[lang];
+
+    if (
+      profile.registration_completed &&
+      profile.full_name &&
+      profile.phone_number &&
+      profile.delivery_type
+    ) {
+      await this.showMainMenu(ctx, lang, false);
+      return;
+    }
+
+    if (!profile.language_selected) {
+      await this.sendLanguageSelector(ctx);
+      return;
+    }
+
+    if (!profile.full_name) {
+      await this.customerService.setAwaitingField(
+        profile.chat_id,
+        profile.user_id,
+        'full_name',
+      );
+      await ctx.reply(t.askName);
+      return;
+    }
+
+    if (!profile.phone_number) {
+      await this.customerService.setAwaitingField(
+        profile.chat_id,
+        profile.user_id,
+        'phone',
+      );
+      await ctx.reply(t.askPhone, {
+        ...Markup.keyboard([[Markup.button.contactRequest(t.shareContactBtn)]])
+          .resize()
+          .oneTime(),
+      });
+      return;
+    }
+
+    if (!profile.delivery_type) {
+      await this.askDeliveryMethod(ctx, lang);
+      return;
+    }
+
+    await this.customerService.setRegistrationCompleted(
+      profile.chat_id,
+      profile.user_id,
+      true,
+    );
+    await this.showMainMenu(ctx, lang, false);
   }
 
-  private async sendLanguageSelector(ctx: Context, lang: Language) {
+  private async sendLanguageSelector(ctx: Context) {
     await ctx.reply(
-      TEXTS[lang].chooseLang,
+      MULTI_LANG_PROMPT,
+      Markup.inlineKeyboard([
+        [Markup.button.callback("🇺🇿 O'zbekcha", 'l:uz')],
+        [Markup.button.callback('🇷🇺 Русский', 'l:ru')],
+        [Markup.button.callback('🇬🇧 English', 'l:en')],
+      ]),
+    );
+  }
+
+  private async askDeliveryMethod(ctx: Context, lang: Language) {
+    const t = TEXTS[lang];
+    await ctx.reply(
+      t.askDeliveryMethod,
       Markup.inlineKeyboard([
         [
-          Markup.button.callback('🇬🇧 English', 'lang:en'),
-          Markup.button.callback('🇷🇺 Русский', 'lang:ru'),
-          Markup.button.callback('🇺🇿 O‘zbekcha', 'lang:uz'),
+          Markup.button.callback(t.deliveryBtn, 'dl:del'),
+          Markup.button.callback(t.pickupBtn, 'dl:pck'),
         ],
       ]),
     );
   }
 
-  private async showMenu(
+  private async showBranchSelector(ctx: Context, lang: Language) {
+    const t = TEXTS[lang];
+    const branches = await this.branchService.getActiveBranches();
+    const buttons = branches.map((b) => [
+      Markup.button.callback(
+        `📍 ${this.branchService.getLocalizedName(b, lang)}`,
+        `dl:br:${b.id}`,
+      ),
+    ]);
+    await this.safeEditOrReply(ctx, t.chooseBranch, Markup.inlineKeyboard(buttons));
+  }
+
+  // --- Main Menu & Inline Catalog ---
+
+  private async showMainMenu(ctx: Context, lang: Language, edit = false) {
+    const t = TEXTS[lang];
+    const buttons: ReturnType<typeof Markup.button.callback>[][] = [
+      [Markup.button.callback(t.menuBtn, 'm:cats')],
+      [Markup.button.callback(t.cartBtn, 'm:cart')],
+      [Markup.button.callback(t.ordersBtn, 'm:orders')],
+      [Markup.button.callback(t.profileBtn, 'm:prof')],
+      [Markup.button.callback(t.contactsBtn, 'm:cont')],
+    ];
+    const kb = Markup.inlineKeyboard(buttons);
+    if (edit) {
+      await this.safeEditOrReply(ctx, t.mainMenuTitle, kb);
+    } else {
+      await ctx.reply(t.mainMenuTitle, kb);
+    }
+  }
+
+  private async showCategories(ctx: Context, lang: Language, edit = false) {
+    const t = TEXTS[lang];
+    const kb = Markup.inlineKeyboard([
+      [Markup.button.callback(t.catPizza, 'c:pizza')],
+      [Markup.button.callback(t.catSnack, 'c:snack')],
+      [Markup.button.callback(t.catDrink, 'c:drink')],
+      [Markup.button.callback(t.catDessert, 'c:dessert')],
+      [Markup.button.callback(t.catPromo, 'c:promo')],
+      [Markup.button.callback(t.backBtn, 'm:home')],
+    ]);
+    if (edit) {
+      await this.safeEditOrReply(ctx, t.categoriesTitle, {
+        parse_mode: 'Markdown',
+        ...kb,
+      });
+    } else {
+      await ctx.reply(t.categoriesTitle, { parse_mode: 'Markdown', ...kb });
+    }
+  }
+
+  private async showCategoryItems(
     ctx: Context,
-    lang: Language,
     category: ProductCategory,
+    lang: Language,
     edit = false,
   ) {
     const t = TEXTS[lang];
     const items = await this.menuService.getByCategory(category, true);
 
-    const tabs = [
-      Markup.button.callback(
-        category === 'pizza' ? `[${t.tabPizzas}]` : t.tabPizzas,
-        'menu:cat:pizza',
-      ),
-      Markup.button.callback(
-        category === 'drink' ? `[${t.tabDrinks}]` : t.tabDrinks,
-        'menu:cat:drink',
-      ),
-      Markup.button.callback(
-        category === 'side' ? `[${t.tabSides}]` : t.tabSides,
-        'menu:cat:side',
-      ),
-    ];
-
-    const itemRows = items.map((item) => {
-      const name = this.menuService.getLocalizedName(item, lang);
-      const priceText =
-        item.category === 'pizza'
-          ? `${formatPrice(Number(item.price_small), lang)}–${formatPrice(Number(item.price_large), lang)}`
-          : formatPrice(Number(item.base_price), lang);
-      const cb =
-        item.category === 'pizza'
-          ? `pizza:select:${item.id}`
-          : `item:add:${item.id}`;
-      return [Markup.button.callback(`${name} — ${priceText}`, cb)];
-    });
-
-    const lines = items.map((item) => {
-      const name = this.menuService.getLocalizedName(item, lang);
-      const desc = this.menuService.getLocalizedDescription(item, lang);
-      const ing = this.menuService.getLocalizedIngredients(item, lang);
-      if (item.category === 'pizza') {
-        return `🍕 *${name}* (S: ${formatPrice(Number(item.price_small), lang)} | M: ${formatPrice(Number(item.price_medium), lang)} | L: ${formatPrice(Number(item.price_large), lang)})\n_${desc}_\n${t.ingredientsLabel}: ${ing}`;
+    if (items.length === 0) {
+      const kb = Markup.inlineKeyboard([
+        [Markup.button.callback(t.backBtn, 'm:cats')],
+      ]);
+      if (edit) {
+        await this.safeEditOrReply(ctx, t.noProducts, kb);
+      } else {
+        await ctx.reply(t.noProducts, kb);
       }
-      return `• *${name}* — ${formatPrice(Number(item.base_price), lang)}\n_${desc}_`;
-    });
+      return;
+    }
 
-    const body =
-      items.length === 0
-        ? t.noProducts
-        : `${t.menuTitle}\n\n${lines.join('\n\n')}`;
+    const rows: ReturnType<typeof Markup.button.callback>[][] = [];
+    if (category === 'pizza') {
+      // First row: 2 pizzas if available, then 1 per row
+      if (items.length >= 2) {
+        rows.push([
+          Markup.button.callback(
+            this.menuService.getLocalizedName(items[0], lang),
+            `p:${items[0].id}`,
+          ),
+          Markup.button.callback(
+            this.menuService.getLocalizedName(items[1], lang),
+            `p:${items[1].id}`,
+          ),
+        ]);
+        for (let i = 2; i < items.length; i++) {
+          rows.push([
+            Markup.button.callback(
+              this.menuService.getLocalizedName(items[i], lang),
+              `p:${items[i].id}`,
+            ),
+          ]);
+        }
+      } else {
+        for (const item of items) {
+          rows.push([
+            Markup.button.callback(
+              this.menuService.getLocalizedName(item, lang),
+              `p:${item.id}`,
+            ),
+          ]);
+        }
+      }
+      rows.push([Markup.button.callback(t.backBtn, 'm:cats')]);
+      const kb = Markup.inlineKeyboard(rows);
+      if (edit) {
+        await this.safeEditOrReply(ctx, t.choosePizzaTitle, kb);
+      } else {
+        await ctx.reply(t.choosePizzaTitle, kb);
+      }
+      return;
+    }
 
-    const keyboard = Markup.inlineKeyboard([
-      tabs,
-      ...itemRows,
-      [Markup.button.callback(KEYBOARD_LABELS[lang].cart, 'cart:show')],
-    ]);
-
-    if (edit && ctx.callbackQuery?.message) {
-      await ctx.editMessageText(body, { parse_mode: 'Markdown', ...keyboard });
+    for (const item of items) {
+      const label = `${this.menuService.getLocalizedName(item, lang)} — ${formatPrice(Number(item.base_price), lang)}`;
+      rows.push([Markup.button.callback(label, `i:add:${item.id}`)]);
+    }
+    rows.push([Markup.button.callback(t.backBtn, 'm:cats')]);
+    const kb = Markup.inlineKeyboard(rows);
+    if (edit) {
+      await this.safeEditOrReply(ctx, t.chooseItemTitle, kb);
     } else {
-      await ctx.reply(body, { parse_mode: 'Markdown', ...keyboard });
+      await ctx.reply(t.chooseItemTitle, kb);
     }
   }
 
-  private async showPizzaSizes(
+  // --- Pizza Photo Card & Customization ---
+
+  private async buildPizzaCardContent(
+    product: ProductEntity,
+    draft: DraftPizzaState,
+    lang: Language,
+  ) {
+    const t = TEXTS[lang];
+    const size: PizzaSize = draft.size || 'small';
+    const crusts = await this.menuService.getByCategory('crust', true);
+    const activeCrust =
+      crusts.find((c) => c.id === draft.crustId) || crusts[0];
+    const crustId = activeCrust?.id;
+
+    const { unitPrice } = await this.menuService.calculatePizzaUnitPrice(
+      product,
+      size,
+      crustId,
+      Boolean(draft.extraCheese),
+      draft.toppingIds || [],
+      lang,
+    );
+
+    const qty = draft.quantity || 1;
+    const total = unitPrice * qty;
+    const name = this.menuService.getLocalizedName(product, lang);
+    const ing =
+      this.menuService.getLocalizedIngredients(product, lang) ||
+      this.menuService.getLocalizedDescription(product, lang);
+    const crustName = activeCrust
+      ? this.menuService.getLocalizedName(activeCrust, lang)
+      : '-';
+
+    const caption =
+      `🍕 *${escapeMarkdown(name)} (${sizeLabel(size, lang)})*\n\n` +
+      `${t.doughLabel}: *${escapeMarkdown(crustName)}*\n\n` +
+      `${t.ingredientsLabel}:\n${escapeMarkdown(ing)}\n\n` +
+      `${t.priceLabel}: *${formatPrice(total, lang)}*`;
+
+    // Size buttons
+    const availableSizes: PizzaSize[] = [];
+    if (product.price_small != null) availableSizes.push('small');
+    if (product.price_medium != null) availableSizes.push('medium');
+    if (product.price_large != null) availableSizes.push('large');
+
+    const sizeBtns = availableSizes.map((sz) => {
+      const p = this.menuService.getPizzaSizePrice(product, sz);
+      const prefix = sz === size ? '✅ ' : '';
+      return Markup.button.callback(
+        `${prefix}${sizeLabel(sz, lang)} — ${formatPrice(p, lang)}`,
+        `d:sz:${sz}`,
+      );
+    });
+
+    const rows: ReturnType<typeof Markup.button.callback>[][] = [];
+    if (sizeBtns.length > 0) rows.push(sizeBtns);
+
+    // Crust header + buttons
+    if (crusts.length > 0) {
+      rows.push([Markup.button.callback(t.doughHeader, 'noop')]);
+      for (const c of crusts) {
+        const prefix = c.id === crustId ? '✅ ' : '';
+        const extra =
+          Number(c.base_price) > 0
+            ? ` (+${formatPrice(Number(c.base_price), lang)})`
+            : '';
+        rows.push([
+          Markup.button.callback(
+            `${prefix}${this.menuService.getLocalizedName(c, lang)}${extra}`,
+            `d:cr:${c.id}`,
+          ),
+        ]);
+      }
+    }
+
+    // Toppings
+    const toppings = await this.menuService.getByCategory('topping', true);
+    if (toppings.length > 0) {
+      rows.push([Markup.button.callback(t.ingredientsHeader, 'noop')]);
+      const selected = new Set(draft.toppingIds || []);
+      for (const tp of toppings) {
+        const isCheese = tp.code === 'extra-cheese';
+        const isActive = isCheese
+          ? Boolean(draft.extraCheese)
+          : selected.has(tp.id);
+        const prefix = isActive ? '✅ ' : '';
+        const cb = isCheese ? 'd:ec' : `d:tp:${tp.id}`;
+        rows.push([
+          Markup.button.callback(
+            `${prefix}${this.menuService.getLocalizedName(tp, lang)} (+${formatPrice(Number(tp.base_price), lang)})`,
+            cb,
+          ),
+        ]);
+      }
+    }
+
+    // Quantity
+    rows.push([
+      Markup.button.callback('➖', 'd:q:-'),
+      Markup.button.callback(`${qty}`, 'noop'),
+      Markup.button.callback('➕', 'd:q:+'),
+    ]);
+
+    // Add to cart + Back
+    rows.push([
+      Markup.button.callback(
+        `${t.addToCartBtn} — ${formatPrice(total, lang)}`,
+        'd:add',
+      ),
+    ]);
+    rows.push([Markup.button.callback(t.backBtn, 'c:pizza')]);
+
+    return { caption, keyboard: Markup.inlineKeyboard(rows), crustId };
+  }
+
+  private async sendPizzaCard(
     ctx: Context,
     chatId: string,
     userId: string,
@@ -812,159 +1190,82 @@ export class TelegramService implements OnModuleInit, OnModuleDestroy {
     lang: Language,
   ) {
     const product = await this.menuService.findById(productId);
-    if (!product || !product.is_available) return;
+    if (!product || !product.is_available) {
+      await ctx.reply(TEXTS[lang].noProducts);
+      return;
+    }
 
-    await this.customerService.saveDraft(chatId, userId, {
+    const initialDraft: DraftPizzaState = {
       productId: product.id,
-      quantity: 1,
+      size: product.price_small != null ? 'small' : 'medium',
       extraCheese: false,
       toppingIds: [],
+      quantity: 1,
+    };
+
+    const { caption, keyboard, crustId } = await this.buildPizzaCardContent(
+      product,
+      initialDraft,
+      lang,
+    );
+    initialDraft.crustId = crustId;
+    await this.customerService.saveDraft(chatId, userId, initialDraft);
+
+    const photoSource = product.image_file_id
+      ? product.image_file_id
+      : product.image_url && fs.existsSync(product.image_url)
+        ? Input.fromLocalFile(product.image_url)
+        : product.image_url && product.image_url.startsWith('http')
+          ? product.image_url
+          : null;
+
+    if (photoSource) {
+      try {
+        const sent = await ctx.replyWithPhoto(photoSource, {
+          caption,
+          parse_mode: 'Markdown',
+          ...keyboard,
+        });
+        if (!product.image_file_id && sent.photo?.length) {
+          const fileId = sent.photo[sent.photo.length - 1].file_id;
+          await this.menuService.updateImageFileId(product.id, fileId);
+        }
+        return;
+      } catch (e) {
+        this.logger.warn(`Failed to send photo for ${product.code}: ${(e as Error).message}`);
+      }
+    }
+
+    await ctx.reply(caption, { parse_mode: 'Markdown', ...keyboard });
+  }
+
+  private async updateDraftAndRefreshCard(
+    ctx: Context,
+    chatId: string,
+    userId: string,
+    lang: Language,
+    patch: Partial<DraftPizzaState>,
+  ) {
+    const session = await this.customerService.getOrCreateSession(
+      chatId,
+      userId,
+    );
+    const draft: DraftPizzaState = { ...(session.draft_item || {}), ...patch };
+    if (!draft.productId) return;
+
+    const product = await this.menuService.findById(draft.productId);
+    if (!product) return;
+
+    await this.customerService.saveDraft(chatId, userId, draft);
+    const { caption, keyboard } = await this.buildPizzaCardContent(
+      product,
+      draft,
+      lang,
+    );
+    await this.safeEditCaption(ctx, caption, {
+      parse_mode: 'Markdown',
+      ...keyboard,
     });
-
-    const name = this.menuService.getLocalizedName(product, lang);
-    const desc = this.menuService.getLocalizedDescription(product, lang);
-    const ing = this.menuService.getLocalizedIngredients(product, lang);
-    const t = TEXTS[lang];
-
-    const text = `🍕 *${name}*\n_${desc}_\n${t.ingredientsLabel}: ${ing}\n\n${t.chooseSize}`;
-    await ctx.reply(
-      text,
-      {
-        parse_mode: 'Markdown',
-        ...Markup.inlineKeyboard([
-          [
-            Markup.button.callback(
-              `${sizeLabel('small', lang)} — ${formatPrice(Number(product.price_small), lang)}`,
-              'pizza:size:small',
-            ),
-            Markup.button.callback(
-              `${sizeLabel('medium', lang)} — ${formatPrice(Number(product.price_medium), lang)}`,
-              'pizza:size:medium',
-            ),
-            Markup.button.callback(
-              `${sizeLabel('large', lang)} — ${formatPrice(Number(product.price_large), lang)}`,
-              'pizza:size:large',
-            ),
-          ],
-        ]),
-      },
-    );
-  }
-
-  private async handleSelectSize(
-    ctx: Context,
-    chatId: string,
-    userId: string,
-    size: PizzaSize,
-    lang: Language,
-  ) {
-    const session = await this.customerService.getOrCreateSession(
-      chatId,
-      userId,
-    );
-    const draft: DraftPizzaState = session.draft_item || {};
-    draft.size = size;
-    await this.customerService.saveDraft(chatId, userId, draft);
-
-    const crusts = await this.menuService.getByCategory('crust', true);
-    const buttons = crusts.map((c) => [
-      Markup.button.callback(
-        `${this.menuService.getLocalizedName(c, lang)}${Number(c.base_price) > 0 ? ` (+${formatPrice(Number(c.base_price), lang)})` : ''}`,
-        `pizza:crust:${c.id}`,
-      ),
-    ]);
-
-    await ctx.editMessageText(TEXTS[lang].chooseCrust, Markup.inlineKeyboard(buttons));
-  }
-
-  private async handleSelectCrust(
-    ctx: Context,
-    chatId: string,
-    userId: string,
-    crustId: string,
-    lang: Language,
-  ) {
-    const session = await this.customerService.getOrCreateSession(
-      chatId,
-      userId,
-    );
-    const draft: DraftPizzaState = session.draft_item || {};
-    draft.crustId = crustId;
-    await this.customerService.saveDraft(chatId, userId, draft);
-    await this.showToppingsSelector(ctx, draft, lang, true);
-  }
-
-  private async showToppingsSelector(
-    ctx: Context,
-    draft: DraftPizzaState,
-    lang: Language,
-    edit = false,
-  ) {
-    const t = TEXTS[lang];
-    const allToppings = await this.menuService.getByCategory('topping', true);
-    const extraCheese = allToppings.find((x) => x.code === 'extra-cheese');
-    const others = allToppings.filter((x) => x.code !== 'extra-cheese');
-    const selected = new Set(draft.toppingIds || []);
-
-    const rows: ReturnType<typeof Markup.button.callback>[][] = [];
-    if (extraCheese) {
-      rows.push([
-        Markup.button.callback(
-          t.extraCheeseBtn(
-            Boolean(draft.extraCheese),
-            Number(extraCheese.base_price),
-          ),
-          'pizza:toggle_cheese',
-        ),
-      ]);
-    }
-    for (const top of others) {
-      const mark = selected.has(top.id) ? '✅' : '➕';
-      rows.push([
-        Markup.button.callback(
-          `${mark} ${this.menuService.getLocalizedName(top, lang)} (+${formatPrice(Number(top.base_price), lang)})`,
-          `pizza:toggle_top:${top.id}`,
-        ),
-      ]);
-    }
-    rows.push([Markup.button.callback(t.nextBtn, 'pizza:toppings_done')]);
-
-    const kb = Markup.inlineKeyboard(rows);
-    if (edit && ctx.callbackQuery?.message) {
-      await ctx.editMessageText(t.chooseToppings, kb);
-    } else {
-      await ctx.reply(t.chooseToppings, kb);
-    }
-  }
-
-  private async showQuantitySelector(
-    ctx: Context,
-    draft: DraftPizzaState,
-    lang: Language,
-    edit = false,
-  ) {
-    const qty = draft.quantity || 1;
-    const t = TEXTS[lang];
-    const kb = Markup.inlineKeyboard([
-      [
-        Markup.button.callback('➖', `pizza:qty:${Math.max(1, qty - 1)}`),
-        Markup.button.callback(`${qty}`, `pizza:qty:${qty}`),
-        Markup.button.callback('➕', `pizza:qty:${Math.min(20, qty + 1)}`),
-      ],
-      [Markup.button.callback(t.addToCartBtn, 'pizza:add_cart')],
-    ]);
-
-    if (edit && ctx.callbackQuery?.message) {
-      await ctx.editMessageText(`${t.chooseQty} *${qty}*`, {
-        parse_mode: 'Markdown',
-        ...kb,
-      });
-    } else {
-      await ctx.reply(`${t.chooseQty} *${qty}*`, {
-        parse_mode: 'Markdown',
-        ...kb,
-      });
-    }
   }
 
   private async commitDraftToCart(
@@ -978,10 +1279,16 @@ export class TelegramService implements OnModuleInit, OnModuleDestroy {
       userId,
     );
     const draft = session.draft_item;
-    if (!draft?.productId || !draft.size) return;
+    if (!draft?.productId || !draft.size) {
+      await this.safeAnswerCb(ctx);
+      return;
+    }
 
     const product = await this.menuService.findById(draft.productId);
-    if (!product || !product.is_available) return;
+    if (!product || !product.is_available) {
+      await this.safeAnswerCb(ctx, TEXTS[lang].noProducts, true);
+      return;
+    }
 
     const { unitPrice, customizations } =
       await this.menuService.calculatePizzaUnitPrice(
@@ -1005,25 +1312,29 @@ export class TelegramService implements OnModuleInit, OnModuleDestroy {
     });
 
     await this.customerService.saveDraft(chatId, userId, null);
-    await ctx.reply(TEXTS[lang].addedToCart);
-    await this.showCart(ctx, chatId, userId, lang);
+    await this.safeAnswerCb(ctx, TEXTS[lang].addedToCart);
+    await this.showCart(ctx, chatId, userId, lang, false);
   }
 
+  // --- Cart & Checkout ---
+
   private formatCartItemLine(item: CartItemEntity, lang: Language): string {
-    const sizeTxt = item.size ? `${sizeLabel(item.size, lang)} ` : '';
+    const t = TEXTS[lang];
     const lineTotal = formatPrice(Number(item.unit_price) * item.quantity, lang);
-    const extras: string[] = [];
-    if (item.customizations?.crustName) {
-      extras.push(item.customizations.crustName);
-    }
-    if (item.customizations?.extraCheese) {
-      extras.push(TEXTS[lang].extraCheeseLabel);
-    }
+    const unitStr = formatPrice(Number(item.unit_price), lang);
+    const parts: string[] = [];
+    if (item.size) parts.push(`${t.sizeWord}: ${sizeLabel(item.size, lang)}`);
+    if (item.customizations?.crustName)
+      parts.push(`${t.doughLabel}: ${escapeMarkdown(item.customizations.crustName)}`);
+    const topNames: string[] = [];
+    if (item.customizations?.extraCheese) topNames.push(t.ingredientsLabel);
     if (item.customizations?.toppings?.length) {
-      extras.push(item.customizations.toppings.map((t) => t.name).join(', '));
+      for (const tp of item.customizations.toppings) topNames.push(tp.name);
     }
-    const extraStr = extras.length > 0 ? `\n   _${extras.join(' • ')}_` : '';
-    return `• ${item.quantity}x ${sizeTxt}*${item.product_name}* — ${lineTotal}${extraStr}`;
+    if (topNames.length) parts.push(escapeMarkdown(topNames.join(', ')));
+    parts.push(`${t.qtyWord}: ${item.quantity} × ${unitStr}`);
+
+    return `🍕 *${escapeMarkdown(item.product_name)}*\n   ${parts.join('\n   ')}\n   ${t.costWord}: *${lineTotal}*`;
   }
 
   private async showCart(
@@ -1037,36 +1348,38 @@ export class TelegramService implements OnModuleInit, OnModuleDestroy {
     const items = await this.cartService.getCart(chatId, userId);
 
     if (items.length === 0) {
-      if (edit && ctx.callbackQuery?.message) {
-        await ctx.editMessageText(t.cartEmpty, { parse_mode: 'Markdown' });
+      const kb = Markup.inlineKeyboard([
+        [Markup.button.callback(t.continueShoppingBtn, 'm:cats')],
+        [Markup.button.callback(t.backBtn, 'm:home')],
+      ]);
+      if (edit) {
+        await this.safeEditOrReply(ctx, t.cartEmpty, kb);
       } else {
-        await ctx.reply(t.cartEmpty, { parse_mode: 'Markdown' });
+        await ctx.reply(t.cartEmpty, kb);
       }
       return;
     }
 
     const total = this.cartService.calculateTotal(items);
     const lines = items.map((i) => this.formatCartItemLine(i, lang));
-    const text = `${t.cartTitle}\n\n${lines.join('\n')}\n\n*${t.total}: ${formatPrice(total, lang)}*`;
+    const text = `${t.cartTitle}\n\n${lines.join('\n\n')}\n\n💰 *${t.total}: ${formatPrice(total, lang)}*`;
 
     const itemControls = items.map((i) => [
-      Markup.button.callback(`➖ ${i.product_name}`, `cart:dec:${i.id}`),
-      Markup.button.callback(`${i.quantity}`, `cart:inc:${i.id}`),
-      Markup.button.callback('➕', `cart:inc:${i.id}`),
-      Markup.button.callback('🗑', `cart:del:${i.id}`),
+      Markup.button.callback(`➖`, `k:-:${i.id}`),
+      Markup.button.callback(`${i.product_name} (${i.quantity})`, 'noop'),
+      Markup.button.callback('➕', `k:+:${i.id}`),
+      Markup.button.callback('🗑', `k:x:${i.id}`),
     ]);
 
     const kb = Markup.inlineKeyboard([
       ...itemControls,
-      [Markup.button.callback(t.checkoutBtn, 'order:review')],
-      [
-        Markup.button.callback(t.addMoreBtn, 'menu:cat:pizza'),
-        Markup.button.callback(t.clearCartBtn, 'cart:clear'),
-      ],
+      [Markup.button.callback(t.continueShoppingBtn, 'm:cats')],
+      [Markup.button.callback(t.clearCartBtn, 'k:clr')],
+      [Markup.button.callback(t.checkoutBtn, 'o:rev')],
     ]);
 
-    if (edit && ctx.callbackQuery?.message) {
-      await ctx.editMessageText(text, { parse_mode: 'Markdown', ...kb });
+    if (edit) {
+      await this.safeEditOrReply(ctx, text, { parse_mode: 'Markdown', ...kb });
     } else {
       await ctx.reply(text, { parse_mode: 'Markdown', ...kb });
     }
@@ -1081,7 +1394,7 @@ export class TelegramService implements OnModuleInit, OnModuleDestroy {
     const t = TEXTS[lang];
     const items = await this.cartService.getCart(chatId, userId);
     if (items.length === 0) {
-      await ctx.reply(t.cartEmpty, { parse_mode: 'Markdown' });
+      await ctx.reply(t.cartEmpty);
       return;
     }
 
@@ -1091,35 +1404,44 @@ export class TelegramService implements OnModuleInit, OnModuleDestroy {
     );
     const deliveryType = profile.delivery_type || 'delivery';
 
-    if (deliveryType === 'delivery' && !profile.delivery_address) {
-      await this.customerService.setAwaitingField(chatId, userId, 'address');
-      await ctx.reply(t.askAddress, this.getAddressRequestKeyboard(lang));
-      return;
+    let locationOrBranchLine = '';
+    if (deliveryType === 'delivery') {
+      const coords =
+        profile.latitude != null && profile.longitude != null
+          ? `${profile.latitude.toFixed(5)}, ${profile.longitude.toFixed(5)}`
+          : profile.delivery_address || t.notSet;
+      locationOrBranchLine = `📍 ${t.locationWord}: ${escapeMarkdown(coords)}`;
+    } else {
+      const branch = profile.branch_id
+        ? await this.branchService.findById(profile.branch_id)
+        : null;
+      const bName = branch
+        ? this.branchService.getLocalizedName(branch, lang)
+        : 'Главный филиал';
+      locationOrBranchLine = `🏪 ${t.branchWord}: ${escapeMarkdown(bName)}`;
     }
 
     const total = this.cartService.calculateTotal(items);
     const lines = items.map((i) => this.formatCartItemLine(i, lang));
     const methodText =
       deliveryType === 'delivery' ? t.deliveryWord : t.pickupWord;
-    const addrLine =
-      deliveryType === 'delivery'
-        ? `\n${t.deliveryAddressLabel}: ${escapeMarkdown(profile.delivery_address || '')}`
-        : '';
 
     const summary =
       `${t.orderSummaryTitle}\n\n` +
-      `${lines.join('\n')}\n\n` +
-      `${t.deliveryTypeLabel}: *${methodText}*${addrLine}\n\n` +
-      `*${t.total}: ${formatPrice(total, lang)}*`;
+      `👤 ${t.nameWord}: ${escapeMarkdown(profile.full_name || t.notSet)}\n` +
+      `📱 ${t.phoneWord}: ${escapeMarkdown(profile.phone_number || t.notSet)}\n` +
+      `🚙 ${t.methodWord}: ${methodText}\n` +
+      `${locationOrBranchLine}\n\n` +
+      `${t.itemsWord}:\n${lines.join('\n\n')}\n\n` +
+      `------------------------\n` +
+      `💰 *${t.total}: ${formatPrice(total, lang)}*`;
 
-    await ctx.reply(summary, {
+    await this.safeEditOrReply(ctx, summary, {
       parse_mode: 'Markdown',
       ...Markup.inlineKeyboard([
-        [Markup.button.callback(t.confirmOrderBtn, 'order:confirm')],
-        [
-          Markup.button.callback(t.editOrderBtn, 'order:edit'),
-          Markup.button.callback(t.cancelBtn, 'order:cancel_confirm'),
-        ],
+        [Markup.button.callback(t.confirmOrderBtn, 'o:cfm')],
+        [Markup.button.callback(t.editOrderBtn, 'o:edt')],
+        [Markup.button.callback(t.cancelOrderActionBtn, 'o:cnc')],
       ]),
     });
   }
@@ -1131,324 +1453,204 @@ export class TelegramService implements OnModuleInit, OnModuleDestroy {
     customerName: string,
     lang: Language,
   ) {
-    const t = TEXTS[lang];
-    const items = await this.cartService.getCart(chatId, userId);
-    if (items.length === 0) {
-      await ctx.reply(t.cartEmpty, { parse_mode: 'Markdown' });
-      return;
+    const lockKey = `${chatId}:${userId}`;
+    if (this.confirmingOrders.has(lockKey)) return;
+    this.confirmingOrders.add(lockKey);
+
+    try {
+      const t = TEXTS[lang];
+      const items = await this.cartService.getCart(chatId, userId);
+      if (items.length === 0) {
+        await ctx.reply(t.cartEmpty);
+        return;
+      }
+
+      // Check availability of all items before creating order
+      for (const ci of items) {
+        const prod = await this.menuService.findById(ci.product_id);
+        if (!prod || !prod.is_available) {
+          await ctx.reply(`⚠️ ${ci.product_name}: ${t.noProducts}`);
+          return;
+        }
+      }
+
+      const profile = await this.customerService.getOrCreateProfile(
+        chatId,
+        userId,
+      );
+      const deliveryType = profile.delivery_type || 'delivery';
+      const branch =
+        deliveryType === 'pickup' && profile.branch_id
+          ? await this.branchService.findById(profile.branch_id)
+          : null;
+
+      const order = await this.orderService.createOrderFromCart({
+        chatId,
+        userId,
+        customerName: profile.full_name || customerName,
+        customerPhone: profile.phone_number,
+        cartItems: items,
+        deliveryType,
+        deliveryAddress: profile.delivery_address,
+        latitude: profile.latitude,
+        longitude: profile.longitude,
+        branchId: branch?.id || profile.branch_id,
+        branchName: branch
+          ? this.branchService.getLocalizedName(branch, 'ru')
+          : null,
+      });
+
+      const allProducts = await this.menuService.getAllProducts();
+      const drinkItem = items.find((i) => {
+        const p = allProducts.find((prod) => prod.id === i.product_id);
+        return p?.category === 'drink';
+      });
+      await this.customerService.learnPreferencesFromOrder(
+        chatId,
+        userId,
+        order,
+        drinkItem?.product_id,
+        drinkItem?.product_name,
+      );
+
+      await this.cartService.clearCart(chatId, userId);
+      await this.safeEditOrReply(ctx, t.orderConfirmed(order.order_number), {
+        parse_mode: 'Markdown',
+        ...Markup.inlineKeyboard([
+          [Markup.button.callback(t.ordersBtn, 'm:orders')],
+          [Markup.button.callback(t.backBtn, 'm:home')],
+        ]),
+      });
+
+      await this.notifyNewOrder(order);
+    } finally {
+      this.confirmingOrders.delete(lockKey);
     }
-
-    const profile = await this.customerService.getOrCreateProfile(
-      chatId,
-      userId,
-    );
-    const deliveryType = profile.delivery_type || 'delivery';
-
-    const order = await this.orderService.createOrderFromCart({
-      chatId,
-      userId,
-      customerName: profile.full_name || customerName,
-      customerPhone: profile.phone_number,
-      cartItems: items,
-      deliveryType,
-      deliveryAddress: profile.delivery_address,
-    });
-
-    // Save preferences from order (Customer Memory)
-    const allProducts = await this.menuService.getAllProducts();
-    const drinkItem = items.find((i) => {
-      const p = allProducts.find((prod) => prod.id === i.product_id);
-      return p?.category === 'drink';
-    });
-
-    await this.customerService.learnPreferencesFromOrder(
-      chatId,
-      userId,
-      order,
-      drinkItem?.product_id,
-      drinkItem?.product_name,
-    );
-
-    await this.cartService.clearCart(chatId, userId);
-    await ctx.reply(t.orderConfirmed(order.order_number), {
-      parse_mode: 'Markdown',
-    });
-
-    await this.notifyNewOrder(order);
   }
+
+  // --- Orders & Profile ---
 
   private async showOrders(
     ctx: Context,
     chatId: string,
     userId: string,
     lang: Language,
+    edit = false,
   ) {
     const t = TEXTS[lang];
     const orders = await this.orderService.getUserOrders(chatId, userId, 5);
     if (orders.length === 0) {
-      await ctx.reply(t.noOrders);
+      const kb = Markup.inlineKeyboard([
+        [Markup.button.callback(t.backBtn, 'm:home')],
+      ]);
+      if (edit) {
+        await this.safeEditOrReply(ctx, t.noOrders, kb);
+      } else {
+        await ctx.reply(t.noOrders, kb);
+      }
       return;
     }
 
-    for (const ord of orders) {
+    const blocks = orders.map((ord) => {
+      const dateStr = new Date(ord.created_at).toLocaleString('ru-RU');
       const itemsText = ord.items
         .map(
           (i) =>
-            `  • ${i.quantity}x ${i.size ? sizeLabel(i.size, lang) + ' ' : ''}${i.product_name} (${formatPrice(Number(i.unit_price) * i.quantity, lang)})`,
+            `  • ${i.quantity}x ${escapeMarkdown(i.product_name)}${i.size ? ` (${sizeLabel(i.size, lang)})` : ''} — ${formatPrice(Number(i.unit_price) * i.quantity, lang)}`,
         )
         .join('\n');
-      const msg =
-        `*${ord.order_number}* — ${statusLabel(ord.status, lang)}\n` +
+      const method =
+        ord.delivery_type === 'delivery' ? t.deliveryWord : t.pickupWord;
+      return (
+        `📦 *#${ord.order_number}* (${dateStr})\n` +
+        `${statusLabel(ord.status, lang)} | ${method}\n` +
         `${itemsText}\n` +
-        `*${t.total}: ${formatPrice(Number(ord.total_price), lang)}*`;
+        `💰 *${t.total}: ${formatPrice(Number(ord.total_price), lang)}*`
+      );
+    });
 
-      if (ord.status === 'Pending') {
-        await ctx.reply(msg, {
-          parse_mode: 'Markdown',
-          ...Markup.inlineKeyboard([
-            [
-              Markup.button.callback(
-                t.cancelOrderBtn,
-                `order:user_cancel:${ord.id}`,
-              ),
-            ],
-          ]),
-        });
-      } else {
-        await ctx.reply(msg, { parse_mode: 'Markdown' });
+    const cancelButtons = orders
+      .filter((o) => o.status === 'Pending')
+      .map((o) => [
+        Markup.button.callback(
+          `${t.cancelOrderBtn} #${o.order_number}`,
+          `o:uc:${o.id}`,
+        ),
+      ]);
+    cancelButtons.push([Markup.button.callback(t.backBtn, 'm:home')]);
+
+    const body = `${t.ordersTitle}\n\n${blocks.join('\n\n')}`;
+    const kb = Markup.inlineKeyboard(cancelButtons);
+
+    if (edit) {
+      await this.safeEditOrReply(ctx, body, { parse_mode: 'Markdown', ...kb });
+    } else {
+      await ctx.reply(body, { parse_mode: 'Markdown', ...kb });
+    }
+  }
+
+  private async showProfile(
+    ctx: Context,
+    profile: CustomerProfileEntity,
+    edit = false,
+  ) {
+    const lang = profile.language || 'ru';
+    const t = TEXTS[lang];
+
+    let locOrBranch = t.notSet;
+    if (profile.delivery_type === 'delivery') {
+      if (profile.latitude != null && profile.longitude != null) {
+        locOrBranch = `${profile.latitude.toFixed(5)}, ${profile.longitude.toFixed(5)}`;
+      } else if (profile.delivery_address) {
+        locOrBranch = profile.delivery_address;
       }
+    } else if (profile.delivery_type === 'pickup') {
+      const br = profile.branch_id
+        ? await this.branchService.findById(profile.branch_id)
+        : null;
+      locOrBranch = br
+        ? this.branchService.getLocalizedName(br, lang)
+        : 'Главный филиал';
+    }
+
+    const methodStr =
+      profile.delivery_type === 'delivery'
+        ? t.deliveryWord
+        : profile.delivery_type === 'pickup'
+          ? t.pickupWord
+          : t.notSet;
+
+    const regDate = new Date(profile.created_at).toLocaleDateString('ru-RU');
+    const text =
+      `${t.profileTitle}\n\n` +
+      `🆔 ${t.telegramIdLabel}: \`${profile.user_id}\`\n` +
+      `👤 ${t.nameWord}: ${escapeMarkdown(profile.full_name || t.notSet)}\n` +
+      `🔗 ${t.usernameLabel}: ${escapeMarkdown(profile.username || t.notSet)}\n` +
+      `📱 ${t.phoneWord}: ${escapeMarkdown(profile.phone_number || t.notSet)}\n` +
+      `🌐 ${t.languageLabel}: ${lang.toUpperCase()}\n` +
+      `🚙 ${t.methodWord}: ${methodStr}\n` +
+      `📍 ${profile.delivery_type === 'pickup' ? t.branchWord : t.locationWord}: ${escapeMarkdown(locOrBranch)}\n` +
+      `📅 ${t.regDateLabel}: ${regDate}`;
+
+    const kb = Markup.inlineKeyboard([
+      [
+        Markup.button.callback(t.editNameBtn, 'pr:name'),
+        Markup.button.callback(t.editPhoneBtn, 'pr:phone'),
+      ],
+      [Markup.button.callback(t.editDeliveryBtn, 'pr:del')],
+      [Markup.button.callback(t.changeLangBtn, 'pr:lang')],
+      [Markup.button.callback(t.deleteMyDataBtn, 'pr:clr')],
+      [Markup.button.callback(t.backBtn, 'm:home')],
+    ]);
+
+    if (edit) {
+      await this.safeEditOrReply(ctx, text, { parse_mode: 'Markdown', ...kb });
+    } else {
+      await ctx.reply(text, { parse_mode: 'Markdown', ...kb });
     }
   }
 
-  private async showDelivery(
-    ctx: Context,
-    chatId: string,
-    userId: string,
-    lang: Language,
-  ) {
-    const t = TEXTS[lang];
-    const profile = await this.customerService.getOrCreateProfile(
-      chatId,
-      userId,
-    );
-    const method =
-      profile.delivery_type === 'pickup' ? t.pickupWord : t.deliveryWord;
-    const addr = escapeMarkdown(profile.delivery_address || t.notSet);
-
-    const msg =
-      `${t.deliveryTitle}\n\n` +
-      `${t.deliveryTypeLabel}: *${method}*\n` +
-      `${t.deliveryAddressLabel}: ${addr}`;
-
-    await ctx.reply(msg, {
-      parse_mode: 'Markdown',
-      ...Markup.inlineKeyboard([
-        [
-          Markup.button.callback(t.deliveryDeliveryBtn, 'delivery:type:delivery'),
-          Markup.button.callback(t.deliveryPickupBtn, 'delivery:type:pickup'),
-        ],
-        [Markup.button.callback(t.setAddressBtn, 'delivery:set_address')],
-      ]),
-    });
-  }
-
-  private async showFavorites(
-    ctx: Context,
-    chatId: string,
-    userId: string,
-    lang: Language,
-  ) {
-    const t = TEXTS[lang];
-    const profile = await this.customerService.getOrCreateProfile(
-      chatId,
-      userId,
-    );
-
-    if (!profile.favorite_pizza_id) {
-      await ctx.reply(
-        `${t.favoritesTitle}\n\n${t.noFavorites}`,
-        {
-          parse_mode: 'Markdown',
-          ...Markup.inlineKeyboard([
-            [Markup.button.callback(t.deleteMyDataBtn, 'fav:delete_data')],
-          ]),
-        },
-      );
-      return;
-    }
-
-    const sizeStr = profile.preferred_size
-      ? sizeLabel(profile.preferred_size, lang)
-      : t.notSet;
-    const toppingsStr =
-      profile.favorite_toppings?.length > 0
-        ? profile.favorite_toppings.join(', ')
-        : t.notSet;
-    const drinkStr = profile.preferred_drink_name || t.notSet;
-
-    const msg =
-      `${t.favoritesTitle}\n\n` +
-      `🍕 *${profile.favorite_pizza_name}* (${sizeStr})\n` +
-      `🧀 ${t.toppingsLabel}: ${toppingsStr}\n` +
-      `🥤 ${drinkStr}`;
-
-    await ctx.reply(msg, {
-      parse_mode: 'Markdown',
-      ...Markup.inlineKeyboard([
-        [Markup.button.callback(t.orderUsualBtn, 'fav:order_usual')],
-        [Markup.button.callback(t.deleteMyDataBtn, 'fav:delete_data')],
-      ]),
-    });
-  }
-
-  private async handleOrderUsual(
-    ctx: Context,
-    chatId: string,
-    userId: string,
-    lang: Language,
-  ) {
-    const t = TEXTS[lang];
-    const profile = await this.customerService.getOrCreateProfile(
-      chatId,
-      userId,
-    );
-    if (!profile.favorite_pizza_id) {
-      await ctx.reply(t.noFavorites);
-      return;
-    }
-
-    const pizza = await this.menuService.findById(profile.favorite_pizza_id);
-    if (!pizza || !pizza.is_available) {
-      await ctx.reply(t.noProducts);
-      return;
-    }
-
-    const size: PizzaSize = profile.preferred_size || 'medium';
-    const extraCheese = (profile.favorite_toppings || []).includes(
-      'extra-cheese',
-    );
-    const toppingIds: string[] = [];
-    for (const code of profile.favorite_toppings || []) {
-      if (code === 'extra-cheese') continue;
-      const top = await this.menuService.findByCode(code);
-      if (top && top.is_available) toppingIds.push(top.id);
-    }
-
-    const { unitPrice, customizations } =
-      await this.menuService.calculatePizzaUnitPrice(
-        pizza,
-        size,
-        undefined,
-        extraCheese,
-        toppingIds,
-        lang,
-      );
-
-    await this.cartService.addItem({
-      chatId,
-      userId,
-      productId: pizza.id,
-      productName: this.menuService.getLocalizedName(pizza, lang),
-      size,
-      quantity: 1,
-      unitPrice,
-      customizations,
-    });
-
-    if (profile.preferred_drink_id) {
-      const drink = await this.menuService.findById(profile.preferred_drink_id);
-      if (drink && drink.is_available) {
-        await this.cartService.addItem({
-          chatId,
-          userId,
-          productId: drink.id,
-          productName: this.menuService.getLocalizedName(drink, lang),
-          size: null,
-          quantity: 1,
-          unitPrice: Number(drink.base_price),
-          customizations: {},
-        });
-      }
-    }
-
-    await this.showOrderConfirmation(ctx, chatId, userId, lang);
-  }
-
-  private async reverseGeocode(
-    latitude: number,
-    longitude: number,
-    lang: Language,
-  ): Promise<string | null> {
-    if (!Number.isFinite(latitude) || !Number.isFinite(longitude)) return null;
-
-    try {
-      const query = new URLSearchParams({
-        format: 'jsonv2',
-        addressdetails: '1',
-        lat: String(latitude),
-        lon: String(longitude),
-        accept_language: lang,
-        zoom: '18',
-      });
-
-      const response = await fetch(
-        `https://nominatim.openstreetmap.org/reverse?${query.toString()}`,
-        {
-          headers: {
-            Accept: 'application/json',
-            'User-Agent': 'TelegramBotNest/1.0 pizza-ordering-bot',
-          },
-          signal: AbortSignal.timeout(8000),
-        },
-      );
-
-      if (!response.ok) return null;
-
-      const data = (await response.json()) as {
-        display_name?: string;
-        address?: Record<string, string | undefined>;
-      };
-      const address = data.address ?? {};
-
-      const road =
-        address.road ||
-        address.pedestrian ||
-        address.footway ||
-        address.residential ||
-        address.street ||
-        address.neighbourhood ||
-        address.suburb ||
-        '';
-      const street = [address.house_number, road].filter(Boolean).join(' ');
-      const locality =
-        address.city ||
-        address.town ||
-        address.village ||
-        address.municipality ||
-        address.city_district ||
-        address.county ||
-        '';
-      const region = address.state || address.region || '';
-
-      const formatted = [
-        street,
-        locality,
-        region,
-        address.postcode,
-        address.country,
-      ]
-        .map((part) => part?.trim())
-        .filter(Boolean)
-        .join(', ');
-
-      return formatted || data.display_name?.trim() || null;
-    } catch (err) {
-      this.logger.warn(
-        `Reverse geocoding failed: ${(err as Error).message}`,
-      );
-      return null;
-    }
-  }
+  // --- AI Action Executor ---
 
   private async applyAiAction(
     ctx: Context,
@@ -1551,90 +1753,118 @@ export class TelegramService implements OnModuleInit, OnModuleDestroy {
       }
     }
 
-    if (aiResult.intent === 'set_delivery' && aiResult.deliveryType) {
-      await this.customerService.setDeliveryPreference(
-        chatId,
-        userId,
-        aiResult.deliveryType,
-        aiResult.deliveryAddress,
-      );
-    }
-
     await ctx.reply(aiResult.reply);
 
     if (aiResult.intent === 'show_menu') {
-      await this.showMenu(ctx, lang, 'pizza');
+      await this.showCategories(ctx, lang, false);
     } else if (aiResult.intent === 'show_cart') {
-      await this.showCart(ctx, chatId, userId, lang);
+      await this.showCart(ctx, chatId, userId, lang, false);
     } else if (aiResult.intent === 'review_order') {
       await this.showOrderConfirmation(ctx, chatId, userId, lang);
     } else if (aiResult.intent === 'show_orders') {
-      await this.showOrders(ctx, chatId, userId, lang);
-    } else if (aiResult.intent === 'order_usual') {
-      await this.handleOrderUsual(ctx, chatId, userId, lang);
+      await this.showOrders(ctx, chatId, userId, lang, false);
     }
   }
 
-  // --- Admin Panel ---
+  // --- Admin Panel & /stats ---
+
+  private async showStatsMessage(ctx: Context, edit = false) {
+    const [uStats, totalOrders, daily] = await Promise.all([
+      this.customerService.getUserStats(),
+      this.orderService.getTotalOrdersCount(),
+      this.orderService.getDailyStats(),
+    ]);
+
+    const msg =
+      `👥 *Статистика PizzaUz*\n\n` +
+      `Общее количество уникальных пользователей: *${uStats.totalUsers}*\n` +
+      `Новые пользователи за сегодня: *${uStats.todayUsers}*\n` +
+      `Новые пользователи за неделю: *${uStats.weekUsers}*\n` +
+      `Активные пользователи (24ч): *${uStats.activeUsers}*\n` +
+      `Количество заказов (всего): *${totalOrders}*\n\n` +
+      `📅 Заказов сегодня: *${daily.totalOrders}*\n` +
+      `💰 Выручка сегодня: *${formatPrice(daily.totalRevenue, 'ru')}*`;
+
+    const kb = Markup.inlineKeyboard([
+      [Markup.button.callback('⬅️ Назад', 'a:home')],
+    ]);
+
+    if (edit) {
+      await this.safeEditOrReply(ctx, msg, { parse_mode: 'Markdown', ...kb });
+    } else {
+      await ctx.reply(msg, { parse_mode: 'Markdown', ...kb });
+    }
+  }
 
   private async showAdminHome(ctx: Context, edit = false) {
-    const text = '🛠 *Restaurant Admin Panel*\nSelect an action:';
-    const buttons: any[][] = [
-      [Markup.button.callback('📋 Incoming Orders', 'admin:orders')],
-      [Markup.button.callback('📊 Daily Statistics', 'admin:stats')],
-      [Markup.button.callback('🍕 Manage Menu Availability', 'admin:menu')],
+    const text = '🛠 *Панель администратора PizzaUz*\nВыберите раздел:';
+    const buttons: (
+      | ReturnType<typeof Markup.button.callback>
+      | ReturnType<typeof Markup.button.webApp>
+    )[][] = [
+      [Markup.button.callback('📋 Заказы', 'a:ords')],
+      [Markup.button.callback('👥 Статистика (/stats)', 'a:st')],
+      [Markup.button.callback('👤 Клиенты', 'a:cust')],
+      [Markup.button.callback('🍕 Товары и цены', 'a:mn')],
+      [Markup.button.callback('🏪 Филиалы', 'a:br')],
     ];
     if (config.WEBAPP_URL.startsWith('https://')) {
       buttons.push([
         Markup.button.webApp(
-          '🌐 Open Web Admin Panel',
+          '🌐 Открыть Web Admin',
           `${config.WEBAPP_URL}/admin/`,
         ),
       ]);
     }
     const kb = Markup.inlineKeyboard(buttons);
-
-    if (edit && ctx.callbackQuery?.message) {
-      await ctx.editMessageText(text, { parse_mode: 'Markdown', ...kb });
+    if (edit) {
+      await this.safeEditOrReply(ctx, text, { parse_mode: 'Markdown', ...kb });
     } else {
       await ctx.reply(text, { parse_mode: 'Markdown', ...kb });
     }
   }
 
-  private async handleAdminCallback(ctx: Context, data: string) {
-    if (data === 'admin:home') {
+  private async handleAdminCallback(
+    ctx: Context,
+    chatId: string,
+    userId: string,
+    data: string,
+  ) {
+    if (data === 'a:home') {
       await this.showAdminHome(ctx, true);
       return;
     }
 
-    if (data === 'admin:orders') {
-      const orders = await this.orderService.getRecentOrders(12);
-      if (orders.length === 0) {
-        await ctx.editMessageText(
-          '📋 No orders yet.',
-          Markup.inlineKeyboard([
-            [Markup.button.callback('⬅️ Back', 'admin:home')],
-          ]),
-        );
-        return;
-      }
-
-      const buttons = orders.map((o) => [
-        Markup.button.callback(
-          `${o.order_number} | ${o.status} | ${formatPrice(Number(o.total_price), 'ru')}`,
-          `admin:order:${o.id}`,
-        ),
-      ]);
-      buttons.push([Markup.button.callback('⬅️ Back', 'admin:home')]);
-
-      await ctx.editMessageText(
-        '📋 *Recent Orders* (tap to view/update):',
-        { parse_mode: 'Markdown', ...Markup.inlineKeyboard(buttons) },
-      );
+    if (data === 'a:st') {
+      await this.showStatsMessage(ctx, true);
       return;
     }
 
-    if (data.startsWith('admin:order:')) {
+    if (data === 'a:ords') {
+      const orders = await this.orderService.getRecentOrders(12);
+      if (orders.length === 0) {
+        await this.safeEditOrReply(
+          ctx,
+          '📋 Заказов пока нет.',
+          Markup.inlineKeyboard([[Markup.button.callback('⬅️ Назад', 'a:home')]]),
+        );
+        return;
+      }
+      const buttons = orders.map((o) => [
+        Markup.button.callback(
+          `#${o.order_number} | ${statusLabel(o.status, 'ru')} | ${formatPrice(Number(o.total_price), 'ru')}`,
+          `a:o:${o.id}`,
+        ),
+      ]);
+      buttons.push([Markup.button.callback('⬅️ Назад', 'a:home')]);
+      await this.safeEditOrReply(ctx, '📋 *Последние заказы:*', {
+        parse_mode: 'Markdown',
+        ...Markup.inlineKeyboard(buttons),
+      });
+      return;
+    }
+
+    if (data.startsWith('a:o:')) {
       const orderId = data.split(':')[2];
       const order = await this.orderService.getOrderByIdAdmin(orderId);
       if (!order) return;
@@ -1642,112 +1872,127 @@ export class TelegramService implements OnModuleInit, OnModuleDestroy {
       return;
     }
 
-    if (data.startsWith('admin:status:')) {
+    if (data.startsWith('a:s:')) {
       const [, , orderId, status] = data.split(':');
       const updated = await this.orderService.updateOrderStatusAdmin(
         orderId,
         status as OrderStatus,
       );
       if (!updated) return;
-
-      // Notify customer in their preferred language
       await this.notifyCustomerStatusUpdated(updated);
-
       await this.showAdminOrderDetail(ctx, updated);
       return;
     }
 
-    if (data === 'admin:stats') {
-      const stats = await this.orderService.getDailyStats();
-      const breakdown = Object.entries(stats.byStatus)
-        .map(([st, count]) => `• ${st}: ${count}`)
-        .join('\n');
-      const msg =
-        `📊 *Today's Statistics*\n\n` +
-        `Total Orders: *${stats.totalOrders}*\n` +
-        `Total Revenue (excl. cancelled): *${formatPrice(stats.totalRevenue, 'ru')}*\n\n` +
-        (breakdown || 'No orders today.');
-
-      await ctx.editMessageText(msg, {
+    if (data === 'a:cust') {
+      const customers = await this.customerService.getRecentCustomers(15);
+      const lines = customers.map(
+        (c, idx) =>
+          `${idx + 1}. ${escapeMarkdown(c.full_name || c.user_id)} (${escapeMarkdown(c.phone_number || '-')}) [${c.language}]`,
+      );
+      const msg = `👤 *Последние клиенты (${customers.length}):*\n\n${lines.join('\n') || 'Нет клиентов'}`;
+      await this.safeEditOrReply(ctx, msg, {
         parse_mode: 'Markdown',
         ...Markup.inlineKeyboard([
-          [Markup.button.callback('⬅️ Back', 'admin:home')],
+          [Markup.button.callback('⬅️ Назад', 'a:home')],
         ]),
       });
       return;
     }
 
-    if (data === 'admin:menu') {
+    if (data === 'a:mn') {
       const products = await this.menuService.getAllProducts();
       const buttons = products.map((p) => [
         Markup.button.callback(
-          `${p.is_available ? '✅' : '❌'} [${p.category}] ${p.name_en}`,
-          `admin:toggle_prod:${p.id}`,
+          `${p.is_available ? '✅' : '❌'} [${p.category}] ${p.name_ru}`,
+          `a:tp:${p.id}`,
         ),
+        Markup.button.callback('🖼 Фото', `a:ph:${p.id}`),
+        Markup.button.callback('💰 Цена', `a:pr:${p.id}`),
       ]);
-      buttons.push([Markup.button.callback('⬅️ Back', 'admin:home')]);
-      await ctx.editMessageText(
-        '🍕 *Menu Availability* (tap to toggle):',
+      buttons.push([Markup.button.callback('⬅️ Назад', 'a:home')]);
+      await this.safeEditOrReply(
+        ctx,
+        '🍕 *Управление товарами, фото и ценами:*',
         { parse_mode: 'Markdown', ...Markup.inlineKeyboard(buttons) },
       );
       return;
     }
 
-    if (data.startsWith('admin:toggle_prod:')) {
+    if (data.startsWith('a:tp:')) {
+      await this.menuService.toggleAvailability(data.split(':')[2]);
+      await this.handleAdminCallback(ctx, chatId, userId, 'a:mn');
+      return;
+    }
+
+    if (data.startsWith('a:ph:')) {
       const prodId = data.split(':')[2];
-      await this.menuService.toggleAvailability(prodId);
-      const products = await this.menuService.getAllProducts();
-      const buttons = products.map((p) => [
+      await this.customerService.setAwaitingField(
+        chatId,
+        userId,
+        `admin_photo:${prodId}`,
+      );
+      await ctx.reply('🖼 Отправьте фотографию товара в ответ на это сообщение:');
+      return;
+    }
+
+    if (data.startsWith('a:pr:')) {
+      const prodId = data.split(':')[2];
+      await this.customerService.setAwaitingField(
+        chatId,
+        userId,
+        `admin_price:${prodId}`,
+      );
+      await ctx.reply('💰 Введите новую базовую цену товара в сумах (например: 85000):');
+      return;
+    }
+
+    if (data === 'a:br') {
+      const branches = await this.branchService.getAllBranches();
+      const buttons = branches.map((b) => [
         Markup.button.callback(
-          `${p.is_available ? '✅' : '❌'} [${p.category}] ${p.name_en}`,
-          `admin:toggle_prod:${p.id}`,
+          `${b.is_active ? '✅' : '❌'} ${b.name_ru}`,
+          `a:tb:${b.id}`,
         ),
       ]);
-      buttons.push([Markup.button.callback('⬅️ Back', 'admin:home')]);
-      await ctx.editMessageText(
-        '🍕 *Menu Availability* (tap to toggle):',
-        { parse_mode: 'Markdown', ...Markup.inlineKeyboard(buttons) },
+      buttons.push([Markup.button.callback('➕ Добавить филиал', 'a:ab')]);
+      buttons.push([Markup.button.callback('⬅️ Назад', 'a:home')]);
+      await this.safeEditOrReply(ctx, '🏪 *Управление филиалами:*', {
+        parse_mode: 'Markdown',
+        ...Markup.inlineKeyboard(buttons),
+      });
+      return;
+    }
+
+    if (data.startsWith('a:tb:')) {
+      await this.branchService.toggleBranch(data.split(':')[2]);
+      await this.handleAdminCallback(ctx, chatId, userId, 'a:br');
+      return;
+    }
+
+    if (data === 'a:ab') {
+      await this.customerService.setAwaitingField(
+        chatId,
+        userId,
+        'admin_add_branch',
       );
+      await ctx.reply('🏪 Введите название нового филиала:');
     }
   }
 
   private async showAdminOrderDetail(ctx: Context, order: OrderEntity) {
-    const itemsList = order.items
-      .map(
-        (i) =>
-          `• ${i.quantity}x ${i.size ? i.size + ' ' : ''}${i.product_name} (${formatPrice(Number(i.unit_price), 'ru')})`,
-      )
-      .join('\n');
-
-    const text =
-      `📦 *Order ${order.order_number}*\n` +
-      `Customer: ${order.customer_name || order.user_id}\n` +
-      `Phone: ${order.customer_phone || 'N/A'}\n` +
-      `Status: *${order.status}*\n` +
-      `Method: ${order.delivery_type}${order.delivery_address ? ` (${order.delivery_address})` : ''}\n\n` +
-      `${itemsList}\n\n` +
-      `*Total: ${formatPrice(Number(order.total_price), 'ru')}*`;
-
-    const statusRows = [
-      ORDER_STATUSES.slice(0, 3).map((s) =>
-        Markup.button.callback(s, `admin:status:${order.id}:${s}`),
-      ),
-      ORDER_STATUSES.slice(3, 6).map((s) =>
-        Markup.button.callback(s, `admin:status:${order.id}:${s}`),
-      ),
-      [
-        Markup.button.callback(
-          'Cancelled',
-          `admin:status:${order.id}:Cancelled`,
-        ),
-        Markup.button.callback('⬅️ Orders', 'admin:orders'),
-      ],
-    ];
-
-    await ctx.editMessageText(text, {
-      parse_mode: 'Markdown',
-      ...Markup.inlineKeyboard(statusRows),
-    });
+    const html = this.buildOrderNotificationHtml(order);
+    const kb = this.buildOrderActionKeyboard(order.id);
+    const msg = ctx.callbackQuery?.message;
+    if (msg && 'text' in msg) {
+      try {
+        await ctx.editMessageText(html, { parse_mode: 'HTML', ...kb });
+        return;
+      } catch (e) {
+        if ((e as Error).message.includes('message is not modified')) return;
+      }
+    }
+    await ctx.reply(html, { parse_mode: 'HTML', ...kb });
   }
 
   // --- Channel & Admin Notifications ---
@@ -1761,7 +2006,7 @@ export class TelegramService implements OnModuleInit, OnModuleDestroy {
           customParts.push(escapeHtml(i.customizations.crustName));
         }
         if (i.customizations?.extraCheese) {
-          customParts.push('Extra Cheese');
+          customParts.push('Доп. сыр');
         }
         if (i.customizations?.toppings?.length) {
           customParts.push(
@@ -1777,37 +2022,40 @@ export class TelegramService implements OnModuleInit, OnModuleDestroy {
       })
       .join('\n');
 
-    const method =
-      order.delivery_type === 'delivery'
-        ? `🚚 Доставка${order.delivery_address ? `: ${escapeHtml(order.delivery_address)}` : ''}`
-        : '🏪 Самовывоз';
+    let methodLine = '';
+    if (order.delivery_type === 'delivery') {
+      const coords =
+        order.latitude != null && order.longitude != null
+          ? `${order.latitude.toFixed(5)}, ${order.longitude.toFixed(5)}`
+          : order.delivery_address || 'Не указана';
+      methodLine = `🚙 Способ получения: Доставка\n📍 Геопозиция: <code>${escapeHtml(coords)}</code>`;
+    } else {
+      methodLine = `🙋‍♂️ Способ получения: Самовывоз\n🏪 Филиал: ${escapeHtml(order.branch_name || 'Главный филиал')}`;
+    }
 
     return (
-      `🆕 <b>Новый заказ #${escapeHtml(order.order_number)}</b>\n` +
-      `📊 Статус: <b>${escapeHtml(order.status)}</b>\n\n` +
+      `🔔 <b>НОВЫЙ ЗАКАЗ!</b>\n\n` +
+      `Номер заказа: <b>#${escapeHtml(order.order_number)}</b>\n` +
+      `📊 Статус: <b>${escapeHtml(statusLabel(order.status, 'ru'))}</b>\n\n` +
       `👤 Клиент: ${escapeHtml(order.customer_name || order.user_id)}\n` +
-      `📞 Телефон: <code>${escapeHtml(order.customer_phone || 'Не указан')}</code>\n` +
-      `${method}\n\n` +
-      `<b>Состав заказа:</b>\n${itemsList}\n\n` +
-      `💰 <b>Итого: ${formatPrice(Number(order.total_price), 'ru')}</b>`
+      `📱 Телефон: <code>${escapeHtml(order.customer_phone || 'Не указан')}</code>\n` +
+      `${methodLine}\n\n` +
+      `🍕 <b>Состав заказа:</b>\n${itemsList}\n\n` +
+      `💰 <b>Общая сумма: ${formatPrice(Number(order.total_price), 'ru')}</b>`
     );
   }
 
   private buildOrderActionKeyboard(orderId: string) {
     return Markup.inlineKeyboard([
       [
-        Markup.button.callback('✅ Confirmed', `admin:status:${orderId}:Confirmed`),
-        Markup.button.callback('👨‍🍳 Preparing', `admin:status:${orderId}:Preparing`),
-        Markup.button.callback('🍕 Ready', `admin:status:${orderId}:Ready`),
+        Markup.button.callback('✅ Принять заказ', `a:s:${orderId}:Confirmed`),
+        Markup.button.callback('👨‍🍳 Готовится', `a:s:${orderId}:Preparing`),
       ],
       [
-        Markup.button.callback(
-          '🚗 Out for Delivery',
-          `admin:status:${orderId}:Out for Delivery`,
-        ),
-        Markup.button.callback('📦 Delivered', `admin:status:${orderId}:Delivered`),
-        Markup.button.callback('❌ Cancel', `admin:status:${orderId}:Cancelled`),
+        Markup.button.callback('📦 Заказ готов', `a:s:${orderId}:Ready`),
+        Markup.button.callback('✅ Завершён', `a:s:${orderId}:Delivered`),
       ],
+      [Markup.button.callback('❌ Отменить', `a:s:${orderId}:Cancelled`)],
     ]);
   }
 
@@ -1876,5 +2124,13 @@ export class TelegramService implements OnModuleInit, OnModuleDestroy {
     } catch (e) {
       this.logger.warn(`Failed to notify customer: ${(e as Error).message}`);
     }
+  }
+
+  private async getUserLang(chatId: string, userId: string): Promise<Language> {
+    const profile = await this.customerService.getOrCreateProfile(
+      chatId,
+      userId,
+    );
+    return profile.language || 'ru';
   }
 }

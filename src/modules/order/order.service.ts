@@ -38,6 +38,10 @@ export class OrderService {
     cartItems: CartItemEntity[];
     deliveryType: DeliveryType;
     deliveryAddress: string | null;
+    latitude?: number | null;
+    longitude?: number | null;
+    branchId?: string | null;
+    branchName?: string | null;
   }): Promise<OrderEntity> {
     const totalPrice =
       Math.round(
@@ -58,6 +62,10 @@ export class OrderService {
       delivery_type: params.deliveryType,
       delivery_address:
         params.deliveryType === 'delivery' ? params.deliveryAddress : null,
+      latitude: params.deliveryType === 'delivery' ? (params.latitude ?? null) : null,
+      longitude: params.deliveryType === 'delivery' ? (params.longitude ?? null) : null,
+      branch_id: params.deliveryType === 'pickup' ? (params.branchId ?? null) : null,
+      branch_name: params.deliveryType === 'pickup' ? (params.branchName ?? null) : null,
       items: params.cartItems.map((ci) =>
         this.orderItemRepo.create({
           product_id: ci.product_id,
@@ -129,6 +137,10 @@ export class OrderService {
     if (!order) return null;
     order.status = status;
     return this.orderRepo.save(order);
+  }
+
+  async getTotalOrdersCount(): Promise<number> {
+    return this.orderRepo.count();
   }
 
   async getDailyStats(): Promise<DailyOrderStats> {

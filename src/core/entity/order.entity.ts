@@ -42,6 +42,18 @@ export class OrderEntity extends BaseEntity {
   @Column({ type: 'text', nullable: true })
   delivery_address: string | null;
 
+  @Column({ type: 'double precision', nullable: true })
+  latitude: number | null;
+
+  @Column({ type: 'double precision', nullable: true })
+  longitude: number | null;
+
+  @Column({ type: 'uuid', nullable: true })
+  branch_id: string | null;
+
+  @Column({ type: 'varchar', length: 128, nullable: true })
+  branch_name: string | null;
+
   @OneToMany(() => OrderItemEntity, (item) => item.order, {
     cascade: true,
     eager: true,
