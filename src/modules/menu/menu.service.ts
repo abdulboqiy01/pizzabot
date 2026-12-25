@@ -260,6 +260,7 @@ export class MenuService implements OnModuleInit {
         description_uz: 'Sovutilgan klassik Coca-Cola 1 litr.',
         base_price: 16000,
         sort_order: 1,
+        image_url: 'public/images/coca-cola-1l.jpg',
       },
       {
         code: 'sprite-1l',
@@ -272,6 +273,7 @@ export class MenuService implements OnModuleInit {
         description_uz: 'Limon-laym ta’mli salqin Sprite 1L.',
         base_price: 16000,
         sort_order: 2,
+        image_url: 'public/images/sprite-1l.jpg',
       },
       {
         code: 'water-05l',
@@ -284,6 +286,7 @@ export class MenuService implements OnModuleInit {
         description_uz: 'Toza gazsiz ichimlik suvi.',
         base_price: 6000,
         sort_order: 3,
+        image_url: 'public/images/water-05l.jpg',
       },
 
       // Sides
@@ -298,6 +301,7 @@ export class MenuService implements OnModuleInit {
         description_uz: 'Sarimsoqli sariyog‘ va ko‘katlar bilan pishirilgan issiq non.',
         base_price: 25000,
         sort_order: 1,
+        image_url: 'public/images/garlic-bread.jpg',
       },
       {
         code: 'chicken-wings',
@@ -310,6 +314,7 @@ export class MenuService implements OnModuleInit {
         description_uz: 'BBQ sousi bilan qarsildoq tovuq qanotchalari.',
         base_price: 45000,
         sort_order: 2,
+        image_url: 'public/images/chicken-wings.jpg',
       },
       {
         code: 'french-fries',
@@ -322,6 +327,7 @@ export class MenuService implements OnModuleInit {
         description_uz: 'Oltinrang qarsildoq kartoshka fri.',
         base_price: 22000,
         sort_order: 3,
+        image_url: 'public/images/french-fries.jpg',
       },
 
       // Desserts
@@ -339,6 +345,7 @@ export class MenuService implements OnModuleInit {
         ingredients_uz: 'Qaymoqli pishloq, pechenye asosi, vanil',
         base_price: 32000,
         sort_order: 1,
+        image_url: 'public/images/cheesecake.jpg',
       },
       {
         code: 'chocolate-brownie',
@@ -354,6 +361,7 @@ export class MenuService implements OnModuleInit {
         ingredients_uz: 'Qora shokolad, sariyog‘, kakao',
         base_price: 28000,
         sort_order: 2,
+        image_url: 'public/images/chocolate-brownie.jpg',
       },
 
       // Promos

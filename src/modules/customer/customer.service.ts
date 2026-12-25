@@ -180,6 +180,24 @@ export class CustomerService {
     return this.profileRepo.save(profile);
   }
 
+  async toggleFavorite(chatId: string, userId: string, productId: string): Promise<{ isInFavorites: boolean; favorites: string[] }> {
+    const profile = await this.profileRepo.findOne({ where: { chat_id: chatId, user_id: userId } });
+    if (!profile) {
+      return { isInFavorites: false, favorites: [] };
+    }
+
+    let favorites: string[] = profile.favorite_toppings || [];
+    const isToggled = favorites.includes(productId);
+    const newFavorites = isToggled
+      ? favorites.filter((id) => id !== productId)
+      : [...favorites, productId];
+
+    profile.favorite_toppings = newFavorites;
+    await this.profileRepo.save(profile);
+
+    return { isInFavorites: !isToggled, favorites: newFavorites };
+  }
+
   async setDeliveryPreference(
     chatId: string,
     userId: string,

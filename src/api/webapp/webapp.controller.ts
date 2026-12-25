@@ -45,6 +45,36 @@ interface CreateWebAppOrderDto {
   lang?: Language;
 }
 
+interface WebAppProfileDto {
+  full_name: string;
+  phone_number: string | null;
+  language: Language;
+  delivery_type: DeliveryType;
+  delivery_address: string | null;
+  branch_name: string | null;
+}
+
+interface WebAppMenuItemDto {
+  id: string;
+  code: string;
+  category: string;
+  name_en: string;
+  name_ru: string;
+  name_uz: string;
+  description_en: string;
+  description_ru: string;
+  description_uz: string;
+  ingredients_en: string;
+  ingredients_ru: string;
+  ingredients_uz: string;
+  base_price: number;
+  price_small: number | null;
+  price_medium: number | null;
+  price_large: number | null;
+  image_url: string | null;
+  is_available: boolean;
+}
+
 interface SignUpDto {
   fullName: string;
   phone: string;
@@ -230,6 +260,38 @@ export class WebAppController {
     return { token, profile: this.safeProfile(profile) };
   }
 
+  @Post('profile')
+  async updateProfile(
+    @Headers('x-telegram-init-data') initData: string | undefined,
+    @Headers('authorization') authorization: string | undefined,
+    @Body() body: WebAppProfileDto,
+  ) {
+    const user = this.requireUser(initData, authorization);
+    const profile = await this.customerService.getOrCreateProfile(
+      user.chatId,
+      user.userId,
+    );
+
+    if (body.full_name !== undefined) {
+      await this.customerService.setFullName(user.chatId, user.userId, body.full_name);
+    }
+    if (body.delivery_type && body.delivery_address) {
+      await this.customerService.setDeliveryPreference(
+        user.chatId,
+        user.userId,
+        body.delivery_type,
+        body.delivery_address,
+      );
+    }
+
+    const updated = await this.customerService.getOrCreateProfile(
+      user.chatId,
+      user.userId,
+    );
+
+    return this.safeProfile(updated);
+  }
+
   @Post('auth/telegram')
   async loginWithTelegram(@Headers('x-telegram-init-data') initData?: string) {
     const verified = verifyTelegramInitData(initData || '', config.BOT_TOKEN);
@@ -297,6 +359,19 @@ export class WebAppController {
     };
   }
 
+  @Get('menu/full')
+  async getFullMenu() {
+    const all = await this.menuService.getAllProducts();
+    const available = all.filter((p) => p.is_available);
+    return {
+      pizzas: available.filter((p) => p.category === 'pizza'),
+      crusts: available.filter((p) => p.category === 'crust'),
+      toppings: available.filter((p) => p.category === 'topping'),
+      drinks: available.filter((p) => p.category === 'drink'),
+      sides: available.filter((p) => p.category === 'side'),
+    };
+  }
+
   @Get('orders')
   async getMyOrders(
     @Headers('x-telegram-init-data') initData?: string,
@@ -304,6 +379,16 @@ export class WebAppController {
   ) {
     const user = this.requireUser(initData, authorization);
     return this.orderService.getUserOrders(user.chatId, user.userId, 15);
+  }
+
+  @Post('favorites/toggle')
+  async toggleFavorite(
+    @Headers('x-telegram-init-data') initData: string | undefined,
+    @Headers('authorization') authorization: string | undefined,
+    @Body() body: { productId: string },
+  ) {
+    const user = this.requireUser(initData, authorization);
+    return this.customerService.toggleFavorite(user.chatId, user.userId, body.productId);
   }
 
   @Post('orders')
